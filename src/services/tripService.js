@@ -1,9 +1,12 @@
+import { getIdToken, getSession } from "./authService.js";
+
 const API_BASE = "/api";
 
 export const TRIP_STATUS_OPTIONS = [
   { value: "قيد التنفيذ", label: "قيد التنفيذ" },
   { value: "تم", label: "تم" },
   { value: "ملغية", label: "ملغية" },
+  { value: "كنسل", label: "كنسل" },
   { value: "معلقة", label: "معلقة" },
   { value: "موقوفة", label: "موقوفة" },
 ];
@@ -14,6 +17,8 @@ const WITHOUT_DRIVER_STATUS_MAP = {
   completed: "تم",
   offered: "معروضة",
   cancelled: "ملغية",
+  cancel: "كنسل",
+  knsl: "كنسل",
   progress: "قيد التنفيذ",
   in_progress: "قيد التنفيذ",
 };
@@ -206,37 +211,125 @@ export function formatPaymentError(raw, status) {
   return msg || `فشل إضافة الدفعة (${status})`;
 }
 
-export async function addTripPayment(tripId, payment) {
+async function paymentRequestHeaders() {
+  const session = getSession();
+  const token = session?.token ?? session?.sale?.token ?? await getIdToken();
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function buildTripPaymentFormData(payment) {
+  const RECEIVER_TYPE_MAP = {
+    حسابنا: "company",
+    رصيد: "wallet",
+    غير: "other",
+  };
+  const TRANSFER_METHOD_MAP = {
+    "تحويل بنكي": "bank_transfer",
+    كاش: "cash",
+    "بوابة دفع": "payment_gateway",
+  };
+
   const fd = new FormData();
   const append = (key, val) => {
     if (val != null && val !== "") fd.append(key, String(val));
   };
 
-  append("total_price", payment.total_price);
-  append("paid_amount", payment.paid_amount ?? payment.amount_paid);
-  append("from_account", payment.from_account ?? payment.account_number);
-  append("to_account", payment.to_account ?? payment.recipient_account);
-  append("transfer_method", payment.transfer_method);
-  append("bank_name", payment.bank_name);
-  append("driver_id", payment.driver_id);
-  append("sender_driver_id", payment.sender_driver_id);
-  append("recipient_driver_id", payment.recipient_driver_id);
-  append("sender_name", payment.sender_name ?? payment.custom_sender_name);
-  append("recipient_name", payment.recipient_name ?? payment.cash_recipient_name);
-  append("recipient_mode", payment.recipient_mode);
-  append("recipient_type", payment.recipient_type);
-  append("notes", payment.notes ?? payment.payment_note);
-  append("transferred_amount", payment.transferred_amount);
-  append("payment_date", payment.payment_date ?? payment.commission_transfer_date);
-  if (payment.transfer_image) fd.append("transfer_image", payment.transfer_image);
+  const recipientType = payment.recipient_type ?? "";
+  const transferMethodAr = payment.transfer_method ?? "";
+  const receiverType = payment.receiver_type ?? RECEIVER_TYPE_MAP[recipientType] ?? recipientType;
+  const transferMethod = TRANSFER_METHOD_MAP[transferMethodAr] ?? transferMethodAr;
 
-  const res = await fetch(`${API_BASE}/trips/${tripId}/add-payment`, {
+  const paymentDate = payment.payment_date ?? payment.commission_transfer_date;
+
+  append("paid_amount", payment.paid_amount ?? payment.amount_paid);
+  append("receiver_type", receiverType);
+  append("payment_date", paymentDate);
+  append("sender_name", payment.sender_name ?? payment.custom_sender_name);
+
+  append("next_payment_date", payment.next_payment_date);
+  append("next_payment_amount", payment.next_payment_amount);
+  fd.append("is_settlement", payment.is_settlement ? "1" : "0");
+  append("notes", payment.notes ?? payment.payment_note);
+
+  if (receiverType === "company" && transferMethod) {
+    append("transfer_method", transferMethod);
+    if (transferMethod === "bank_transfer") {
+      append("from_account", payment.from_account ?? payment.account_number);
+      append("to_account", payment.to_account ?? payment.recipient_account);
+      append("bank_id", payment.bank_id);
+      append(
+        "receiver_account_number",
+        payment.receiver_account_number ?? payment.recipient_account ?? payment.to_account,
+      );
+    } else if (transferMethod === "cash") {
+      append("receiver_name", payment.receiver_name ?? payment.cash_recipient_name);
+    }
+    if (payment.transfer_image) fd.append("transfer_image", payment.transfer_image);
+  }
+
+  if (receiverType === "other") {
+    append("recipient_driver_id", payment.recipient_driver_id);
+    append("recipient_mode", payment.recipient_mode);
+    append("driver_id", payment.driver_id);
+    append("sender_driver_id", payment.sender_driver_id);
+    append("receiver_name", payment.receiver_name ?? payment.cash_recipient_name);
+  }
+
+  if (receiverType === "wallet") {
+    append("driver_id", payment.driver_id ?? payment.sender_driver_id);
+  }
+
+  return fd;
+}
+
+function formatPaymentApiError(json, status) {
+  const detail = json?.message ?? json?.error;
+  const errors = json?.errors;
+  let extra = "";
+  if (errors && typeof errors === "object") {
+    extra = Object.values(errors).flat().filter(Boolean).join(" — ");
+  }
+  return formatPaymentError(extra || detail, status);
+}
+
+export async function addTripPayment(tripId, payment) {
+  const fd = buildTripPaymentFormData(payment);
+  const headers = await paymentRequestHeaders();
+  const id = encodeURIComponent(String(tripId).trim());
+  const path = `trips/${id}/add-paymenttest`;
+
+  const res = await fetch(`${API_BASE}/${path}`, {
     method: "POST",
+    headers,
     body: fd,
+    redirect: "manual",
+    credentials: "same-origin",
   });
-  const json = await res.json().catch(() => ({}));
+
+  const rawText = await res.text();
+  let json = {};
+  try {
+    json = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    json = {};
+  }
+
+  if (res.type === "opaqueredirect" || res.status === 301 || res.status === 302 || res.status === 303) {
+    throw new Error("انتهت الجلسة أو تم تحويل الطلب — سجّلي الدخول ثم أعيدي المحاولة");
+  }
+
+  if (res.status === 405) {
+    throw new Error("طريقة الطلب غير صحيحة — يجب إرسال الدفعة بـ POST من زر الحفظ وليس فتح الرابط في المتصفح");
+  }
+
   if (!res.ok) {
-    throw new Error(formatPaymentError(json?.error ?? json?.message, res.status));
+    const fromHtml = rawText.includes("Method Not Allowed")
+      ? "السيرفر استقبل GET بدل POST — تأكدي من الضغط على «حفظ» داخل النموذج"
+      : "";
+    const msg = formatPaymentApiError(json, res.status);
+    throw new Error(fromHtml || msg || rawText.slice(0, 280) || `فشل إضافة الدفعة (${res.status})`);
   }
   return json;
 }
@@ -249,7 +342,7 @@ export async function fetchTripById(id) {
   return normalizeTripResponse(await res.json());
 }
 
-/** جلب رحلة بدون سائق (نفس مصدر add-payment) */
+/** جلب رحلة بدون سائق (تفاصيل الرحلة قبل إضافة دفعة عبر add-paymenttest) */
 export async function fetchTripWithoutDriverById(id) {
   const res = await fetch(`${API_BASE}/trips-without-driver/${id}`, {
     headers: { Accept: "application/json" },
@@ -355,6 +448,7 @@ const OFFERED_STATUS_OPTIONS = [
   { value: "offered", label: "معروضة" },
   { value: "completed", label: "تم" },
   { value: "cancelled", label: "ملغية" },
+  { value: "cancel", label: "كنسل" },
 ];
 
 const TRIP_STATUS_TO_EDIT_STATUS = {
@@ -362,11 +456,13 @@ const TRIP_STATUS_TO_EDIT_STATUS = {
   offered: "offered",
   completed: "completed",
   cancelled: "cancelled",
+  cancel: "cancel",
   معلقة: "pending",
   معروضة: "offered",
   "قيد التنفيذ": "offered",
   تم: "completed",
   ملغية: "cancelled",
+  كنسل: "cancel",
   موقوفة: "pending",
 };
 

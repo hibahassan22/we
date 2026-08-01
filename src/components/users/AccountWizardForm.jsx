@@ -184,6 +184,7 @@ export default function AccountWizardForm({
   onAddEmployee,
   onCancel,
   onSubmit,
+  blockedMemberSaleIds = null,
 }) {
   const fallbackRole = defaultRoleId ?? getDefaultRoleId(roles);
 
@@ -208,6 +209,13 @@ export default function AccountWizardForm({
       return enrichUserWithAccount(user, accountMeta[String(user.uid ?? user.id)]);
     });
   }, [existingSales, accountMeta]);
+
+  const employeesForPicker = useMemo(() => {
+    if (!blockedMemberSaleIds?.size) return searchableEmployees;
+    return searchableEmployees.filter(
+      (u) => !blockedMemberSaleIds.has(String(u.uid ?? u.id)),
+    );
+  }, [searchableEmployees, blockedMemberSaleIds]);
 
   useEffect(() => {
     if (mode === "account") {
@@ -423,6 +431,12 @@ export default function AccountWizardForm({
     <form onSubmit={isEdit ? submitEdit : submitUser} className="space-y-4" dir="rtl">
       {header}
 
+      {isUser && blockedMemberSaleIds?.size > 0 && (
+        <p className="text-[11px] text-gray-500 text-right px-1">
+          الموظفون المسجّلون داخل أي أكونت لا يظهرون هنا — يمكن تعيينهم كبديل مؤقت فقط.
+        </p>
+      )}
+
       {isUser && isLinkingExisting && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-2">
           <span className="text-xs text-[#9C6402] font-medium">تم اختيار موظف موجود — بياناته اتملّت تلقائي</span>
@@ -448,7 +462,7 @@ export default function AccountWizardForm({
                   if (selectedEmployee) clearSelectionKeepName(name);
                   else setUserForm((p) => ({ ...p, fullName: name }));
                 }}
-                employees={searchableEmployees}
+                employees={employeesForPicker}
                 selected={selectedEmployee}
                 onSelect={applyEmployee}
                 disabled={loading}

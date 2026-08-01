@@ -55,20 +55,24 @@ Also accepted: `{ "value": [...] }` or `{ "data": [...] }`
 
 ---
 
-### `POST /api/trips/{tripId}/add-payment`
-**Request** `multipart/form-data`
+### `POST /api/trips/{tripId}/add-paymenttest`
+**Request** `multipart/form-data` (حقول API — الواجهة تُحوّل من العربية عبر `buildTripPaymentFormData`)
 ```
-amount_paid: "800"
-transfer_method: "تحويل بنكي"
-account_number: "123456"
-recipient_account: "78910111"
-commission_transfer_date: "2026-06-24"
-payment_note: "دفعة أولى"
-transfer_image: [FILE]
+paid_amount: "500"
+receiver_type: "company" | "wallet" | "other"
+transfer_method: "bank_transfer" | "cash" | "payment_gateway"  (مع receiver_type=company)
+payment_date: "2026-08-01"
+sender_name: "test"
+from_account, to_account, bank_id, receiver_account_number  (تحويل بنكي)
+receiver_name  (كاش)
+transfer_image: [FILE]  (اختياري حسب الطريقة)
+next_payment_date, next_payment_amount
+is_settlement: "0" | "1"
+notes: "..."
 ```
-**Response 200/201**
+**Response 200**
 ```json
-{ "message": "Payment added successfully" }
+{ "status": true, "message": "Payment request created successfully." }
 ```
 **Response 4xx**
 ```json

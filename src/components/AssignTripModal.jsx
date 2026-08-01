@@ -13,6 +13,11 @@ import { PERMISSIONS } from "../lib/permissions.js";
 import { getDriverBankAccount } from "../lib/driverUtils.js";
 import { getDriverBankingData, saveDriverBankingData } from "../lib/driverBanking.js";
 import { sendDriverNotification } from "../lib/driverStatuses.js";
+import {
+  fetchApprovedBrokerWithdrawals,
+  filterApprovedBrokerRecipients,
+} from "../services/brokerService.js";
+import { enrichUserWithAccount, groupUsersByAccount } from "../services/accountRegistryService.js";
 
 const API_BASE = "https://drivo1.elmoroj.com/api";
 const readOnlyInputClass = `${modalInputClass} bg-gray-50 text-gray-600 cursor-not-allowed`;
@@ -38,6 +43,9 @@ const EMPTY_FORM = {
   bank_name: "",
   commission_transfer_date: "",
   transferred_amount: "",
+  next_payment_date: "",
+  next_payment_amount: "",
+  is_settlement: false,
   notes: "",
   transfer_image: null,
   sales_id: "",
@@ -219,6 +227,201 @@ function matchesSalesSearch(sale, query) {
   );
 }
 
+/** سيرش واختيار أكونت من قائمة الموظفين */
+function AccountSearchSelect({ accounts, value, onChange, loading, disabled }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  const selected = useMemo(
+    () => accounts.find((a) => a.accountKey === value),
+    [accounts, value]
+  );
+  const selectedLabel = selected ? (selected.accountName || selected.accountLabel || selected.accountKey) : "";
+
+  useEffect(() => {
+    if (selected) setQuery(selectedLabel);
+    else if (!open) setQuery("");
+  }, [selected, selectedLabel, open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || (selected && query === selectedLabel)) return accounts;
+    return accounts.filter((a) => {
+      const name = (a.accountName || a.accountLabel || "").toLowerCase();
+      const phone = (a.accountPhoneDisplay || a.accountNumber || "").replace(/\D/g, "");
+      const qDigits = q.replace(/\D/g, "");
+      return name.includes(q) || (qDigits && phone.includes(qDigits));
+    });
+  }, [accounts, query, selected, selectedLabel]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+        if (selected) setQuery(selectedLabel);
+        else setQuery("");
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [selected, selectedLabel]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <input
+        type="text"
+        value={query}
+        onChange={(e) => {
+          const next = e.target.value;
+          setQuery(next);
+          setOpen(true);
+          if (selected && next !== selectedLabel) onChange("");
+        }}
+        onFocus={() => !disabled && setOpen(true)}
+        disabled={disabled || loading}
+        placeholder={loading ? "جاري تحميل الأكونتات..." : "ابحث باسم الأكونت أو رقمه..."}
+        className={modalInputClass}
+        autoComplete="off"
+      />
+      <div className="absolute left-3 top-3 pointer-events-none text-gray-400">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+        </svg>
+      </div>
+      {open && !disabled && !loading && (
+        <ul className="absolute z-50 mt-1 w-full max-h-56 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg py-1">
+          {filtered.length === 0 ? (
+            <li className="px-3 py-2.5 text-xs text-gray-400 text-right">لا توجد نتائج</li>
+          ) : (
+            filtered.map((account) => (
+              <li key={account.accountKey}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange(account.accountKey);
+                    setQuery(account.accountName || account.accountLabel || account.accountKey);
+                    setOpen(false);
+                  }}
+                  className={`w-full px-3 py-2.5 text-sm text-right hover:bg-amber-50 transition-colors ${
+                    account.accountKey === value ? "bg-amber-50 text-[#c9a84c] font-medium" : "text-gray-700"
+                  }`}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{account.accountName || account.accountLabel || "—"}</span>
+                    <span className="text-[11px] text-gray-400">{account.memberCount ?? 0} موظف</span>
+                  </span>
+                  {account.accountPhoneDisplay && (
+                    <span className="block text-[11px] text-gray-400 mt-0.5" dir="ltr">
+                      {account.accountPhoneDisplay}
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** سيرش واختيار موظف داخل أكونت محدد */
+function SalesInAccountSelect({ members, value, onChange, disabled }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  const selected = useMemo(
+    () => members.find((m) => String(m.id) === String(value)),
+    [members, value]
+  );
+  const selectedLabel = selected ? (selected.name || selected.fullName || "") : "";
+
+  useEffect(() => {
+    if (selected) setQuery(selectedLabel);
+    else if (!open) setQuery("");
+  }, [selected, selectedLabel, open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || (selected && query === selectedLabel)) return members;
+    return members.filter((m) => {
+      const name = (m.name || m.fullName || "").toLowerCase();
+      const phone = String(m.phone ?? "").replace(/\D/g, "");
+      const qDigits = q.replace(/\D/g, "");
+      return name.includes(q) || (qDigits && phone.includes(qDigits));
+    });
+  }, [members, query, selected, selectedLabel]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+        if (selected) setQuery(selectedLabel);
+        else setQuery("");
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [selected, selectedLabel]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <input
+        type="text"
+        value={query}
+        onChange={(e) => {
+          const next = e.target.value;
+          setQuery(next);
+          setOpen(true);
+          if (selected && next !== selectedLabel) onChange("");
+        }}
+        onFocus={() => !disabled && setOpen(true)}
+        disabled={disabled || members.length === 0}
+        placeholder={members.length === 0 ? "لا يوجد موظفين في هذا الأكونت" : "ابحث باسم الموظف أو رقمه..."}
+        className={modalInputClass}
+        autoComplete="off"
+      />
+      <div className="absolute left-3 top-3 pointer-events-none text-gray-400">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+        </svg>
+      </div>
+      {open && !disabled && (
+        <ul className="absolute z-50 mt-1 w-full max-h-56 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg py-1">
+          {filtered.length === 0 ? (
+            <li className="px-3 py-2.5 text-xs text-gray-400 text-right">لا توجد نتائج</li>
+          ) : (
+            filtered.map((member) => (
+              <li key={member.id}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange(String(member.id));
+                    setQuery(member.name || member.fullName || "");
+                    setOpen(false);
+                  }}
+                  className={`w-full px-3 py-2.5 text-sm text-right hover:bg-amber-50 transition-colors ${
+                    String(member.id) === String(value) ? "bg-amber-50 text-[#c9a84c] font-medium" : "text-gray-700"
+                  }`}
+                >
+                  <span className="block font-medium">{member.name || member.fullName || "—"}</span>
+                  {member.phone && (
+                    <span className="block text-[11px] text-gray-400 mt-0.5" dir="ltr">{member.phone}</span>
+                  )}
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** بحث واختيار مندوب من خدمة العملاء (/api/sales) */
 function SalesSearchSelect({
   sales,
@@ -371,10 +574,12 @@ export default function AssignTripModal({
   const [salesList, setSalesList] = useState([]);
   const [salesLoading, setSalesLoading] = useState(false);
   const [showOtherSales, setShowOtherSales] = useState(false);
+  const [selectedAccountKey, setSelectedAccountKey] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
   const [commissionManual, setCommissionManual] = useState(false);
   const [useOtherSender, setUseOtherSender] = useState(false);
   const [showAddDriver, setShowAddDriver] = useState(false);
+  const [brokerWithdrawRows, setBrokerWithdrawRows] = useState([]);
   const pendingDriverSelectRef = useRef(null);
 
   const fromDriverPage = Boolean(fixedDriverId);
@@ -402,6 +607,7 @@ export default function AssignTripModal({
     setCommissionManual(false);
     setUseOtherSender(false);
     setShowOtherSales(false);
+    setSelectedAccountKey("");
     setForm({
       ...EMPTY_FORM,
       trip_id: fixedTripId ? String(fixedTripId) : "",
@@ -428,6 +634,10 @@ export default function AssignTripModal({
       .catch(() => setSalesList([]))
       .finally(() => setSalesLoading(false));
 
+    fetchApprovedBrokerWithdrawals(ctrl.signal)
+      .then(setBrokerWithdrawRows)
+      .catch(() => setBrokerWithdrawRows([]));
+
     const tripIdToLoad = fixedTripId;
     if (tripIdToLoad) {
       fetchTripDetailsById(tripIdToLoad)
@@ -451,6 +661,15 @@ export default function AssignTripModal({
     () => drivers.find((d) => String(d.id) === String(form.driver_id)),
     [drivers, form.driver_id]
   );
+
+  const assignTripIdForBroker = form.trip_id || fixedTripId;
+
+  const recipientSearchList = useMemo(() => {
+    if (form.recipient_mode === "بعمولة") {
+      return filterApprovedBrokerRecipients(brokerWithdrawRows, assignTripIdForBroker);
+    }
+    return drivers;
+  }, [form.recipient_mode, brokerWithdrawRows, assignTripIdForBroker, drivers]);
 
   useEffect(() => {
     if (!selectedAssignDriver) return;
@@ -477,6 +696,19 @@ export default function AssignTripModal({
     () => banks.find((b) => String(b.id) === String(form.bank_id)),
     [banks, form.bank_id]
   );
+
+  // الأكونتات المجمّعة من قائمة الموظفين
+  const groupedAccounts = useMemo(() => {
+    const enriched = salesList.map((s) => enrichUserWithAccount(s));
+    return groupUsersByAccount(enriched);
+  }, [salesList]);
+
+  // الموظفين داخل الأكونت المختار
+  const membersInSelectedAccount = useMemo(() => {
+    if (!selectedAccountKey) return [];
+    const account = groupedAccounts.find((a) => a.accountKey === selectedAccountKey);
+    return account?.members ?? [];
+  }, [groupedAccounts, selectedAccountKey]);
 
   useEffect(() => {
     if (!isOpen || !isBankTransfer || banksLoading) return;
@@ -707,6 +939,9 @@ export default function AssignTripModal({
       const senderName = resolveSenderName();
       if (senderName) fd.append("sender_name", senderName);
       if (form.transferred_amount) fd.append("transferred_amount", form.transferred_amount);
+      if (form.next_payment_date) fd.append("next_payment_date", form.next_payment_date);
+      if (form.next_payment_amount) fd.append("next_payment_amount", form.next_payment_amount);
+      if (form.is_settlement) fd.append("settlement", "1");
       if (form.notes) fd.append("notes", form.notes);
       if (form.transfer_image) fd.append("transfer_image", form.transfer_image);
       if (form.sales_id) fd.append("sales_id", form.sales_id);
@@ -958,6 +1193,7 @@ export default function AssignTripModal({
                       type="button"
                       onClick={() => {
                         setShowOtherSales(false);
+                        setSelectedAccountKey("");
                         set("sales_id", "");
                       }}
                       disabled={loading}
@@ -965,16 +1201,29 @@ export default function AssignTripModal({
                     >
                       إلغاء
                     </button>
-                    <p className="text-[11px] text-gray-500">اختر من خدمة العملاء</p>
+                    <p className="text-[11px] text-gray-500 font-bold">اختر الأكونت</p>
                   </div>
-                  <SalesSearchSelect
-                    sales={salesList}
-                    value={form.sales_id}
-                    onChange={(id) => set("sales_id", id)}
+                  <AccountSearchSelect
+                    accounts={groupedAccounts}
+                    value={selectedAccountKey}
+                    onChange={(key) => {
+                      setSelectedAccountKey(key);
+                      set("sales_id", "");
+                    }}
                     loading={salesLoading}
                     disabled={loading}
-                    placeholder="ابحث بالاسم أو الهاتف..."
                   />
+                  {selectedAccountKey && (
+                    <>
+                      <p className="text-[11px] text-gray-500 font-bold text-right pt-1">اختر الموظف</p>
+                      <SalesInAccountSelect
+                        members={membersInSelectedAccount}
+                        value={form.sales_id}
+                        onChange={(id) => set("sales_id", id)}
+                        disabled={loading}
+                      />
+                    </>
+                  )}
                 </div>
               )}
             </ModalField>
@@ -1006,7 +1255,16 @@ export default function AssignTripModal({
                   type="number"
                   placeholder="المدفوع"
                   value={form.paid_amount}
-                  onChange={(e) => set("paid_amount", e.target.value)}
+                  onChange={(e) => {
+                    const paid = e.target.value;
+                    const total = Number(form.total_price) || 0;
+                    const remaining = Math.max(0, total - (Number(paid) || 0));
+                    setForm((p) => ({
+                      ...p,
+                      paid_amount: paid,
+                      next_payment_amount: paid !== "" && total > 0 ? String(remaining) : p.next_payment_amount,
+                    }));
+                  }}
                   className={inputCls}
                 />
               </ModalField>
@@ -1160,15 +1418,26 @@ export default function AssignTripModal({
                     ))}
                   </div>
                   {form.recipient_mode ? (
-                    <DriverSearchSelect
-                      drivers={drivers}
-                      loading={driversLoading}
-                      disabled={loading}
-                      canAddDriver={false}
-                      value={form.recipient_driver_id}
-                      onChange={(id) => set("recipient_driver_id", id)}
-                      placeholder={`ابحث عن مستلم (${form.recipient_mode === "بعمولة" ? "عمولة وسيط" : form.recipient_mode})...`}
-                    />
+                    <>
+                      <DriverSearchSelect
+                        drivers={recipientSearchList}
+                        loading={form.recipient_mode === "بعمولة" ? false : driversLoading}
+                        disabled={loading}
+                        canAddDriver={false}
+                        value={form.recipient_driver_id}
+                        onChange={(id) => set("recipient_driver_id", id)}
+                        placeholder={
+                          form.recipient_mode === "بعمولة"
+                            ? "اختر وسيطاً بسحب معتمد لهذه الرحلة..."
+                            : `ابحث عن مستلم (${form.recipient_mode})...`
+                        }
+                      />
+                      {form.recipient_mode === "بعمولة" && !recipientSearchList.length && (
+                        <p className="text-xs text-amber-700 text-right mt-1">
+                          لا يوجد وسيط بسحب معتمد لهذه الرحلة بعد الموافقة في مركز الموافقات.
+                        </p>
+                      )}
+                    </>
                   ) : (
                     <p className="text-xs text-gray-400 text-right">اختر استرداد أو عمولة وسيط أولاً</p>
                   )}
@@ -1188,6 +1457,46 @@ export default function AssignTripModal({
                 dir="ltr"
               />
             </ModalField>
+
+            <div className="space-y-3">
+              <div className="flex items-end gap-3">
+                <label className="text-xs font-semibold text-gray-600 whitespace-nowrap pb-2.5 shrink-0">
+                  الدفعة القادمة
+                </label>
+                <div className="flex-1 min-w-0">
+                  <DateField
+                    value={form.next_payment_date}
+                    onChange={(v) => set("next_payment_date", v)}
+                    disabled={loading}
+                  />
+                </div>
+              </div>
+              <ModalField label="مبلغ الدفعة القادمة">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="ادخل مبلغ الدفعة القادمة"
+                  value={form.next_payment_amount}
+                  onChange={(e) => set("next_payment_amount", e.target.value)}
+                  className={inputCls}
+                  disabled={loading}
+                  dir="ltr"
+                />
+              </ModalField>
+              <button
+                type="button"
+                onClick={() => set("is_settlement", !form.is_settlement)}
+                disabled={loading}
+                className={`w-full rounded-xl py-2.5 text-sm font-bold transition-all disabled:opacity-50 ${
+                  form.is_settlement
+                    ? "bg-[#c9a84c] text-white shadow-sm"
+                    : "border border-gray-200 text-gray-700 hover:bg-gray-50"
+                }`}
+              >
+                تسوية
+              </button>
+            </div>
 
             <ModalField label="ملاحظات" hint="اختياري">
               <textarea

@@ -12,7 +12,9 @@ import {
   fetchPassengerRequests,
   passengerRequestAction,
 } from "../services/tripService.js";
+import { fetchBrokerById } from "../services/brokerService.js";
 import RefundHandleModal from "./approvals/RefundHandleModal";
+import { refundMethodLabel } from "../lib/refundMethods.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -35,7 +37,7 @@ const FIELD_LABELS = {
   city_id: "المدينة",
   price: "سعر الرحلة",
   trip_price: "سعر الرحلة",
-  amount: "المبلغ",
+  amount: "مبلغ السحب المطلوب",
   date_from: "تاريخ البداية",
   date_to: "تاريخ النهاية",
   time_from: "وقت المغادرة",
@@ -52,9 +54,82 @@ const FIELD_LABELS = {
   status: "حالة الرحلة",
   notes: "ملاحظات",
   description: "الوصف",
+  trip_total: "إجمالي الرحلة",
+  broker_commission: "عمولة الوسيط",
+  broker_name: "الوسيط",
+  broker_id: "معرّف الوسيط",
 };
 
-const typeOptions = ["الكل", "تعديل رحلة", "طلبات الدفعات", "طلبات الركاب", "مرتجعات"];
+const BROKER_WITHDRAW_CHANGE_ORDER = [
+  "broker_name",
+  "broker_id",
+  "trip_total",
+  "amount",
+  "broker_commission",
+];
+
+function buildBrokerWithdrawChanges(item) {
+  const ch = item.changes && typeof item.changes === "object" && !Array.isArray(item.changes)
+    ? item.changes
+    : {};
+  const rows = [];
+  const seen = new Set();
+
+  const pushRow = (key, label, value, asMoney = false) => {
+    if (value == null || value === "" || seen.has(key)) return;
+    seen.add(key);
+    const num = Number(value);
+    const to = asMoney || Number.isFinite(num)
+      ? `${fmtMoney(value)} ر.س`
+      : fmtVal(value);
+    rows.push({ label, from: "—", to });
+  };
+
+  const brokerName = ch.broker_name ?? item.broker_name ?? item.broker?.name;
+  pushRow("broker_name", "الوسيط", brokerName);
+  pushRow("broker_id", "معرّف الوسيط", item.broker_id ?? ch.broker_id);
+
+  for (const key of BROKER_WITHDRAW_CHANGE_ORDER) {
+    if (key === "broker_name" || key === "broker_id") continue;
+    const asMoney = key === "trip_total" || key === "amount" || key === "broker_commission";
+    pushRow(key, FIELD_LABELS[key] || key, ch[key], asMoney);
+  }
+
+  for (const [key, value] of Object.entries(ch)) {
+    if (seen.has(key)) continue;
+    if (value == null || value === "") continue;
+    const asMoney = /amount|price|commission|total/i.test(key);
+    pushRow(key, FIELD_LABELS[key] || key, value, asMoney);
+  }
+
+  if (!rows.length) {
+    rows.push({ label: "نوع الطلب", from: "—", to: "سحب عمولة وسيط" });
+  }
+  return rows;
+}
+
+function buildRefundProcessChanges(item) {
+  const raw = unwrapChangesObject(item);
+  const ch = raw.changes && typeof raw.changes === "object" && !Array.isArray(raw.changes)
+    ? raw.changes
+    : {};
+  const rows = [];
+  if (ch.refund_method) {
+    rows.push({ label: "طريقة الاسترداد", from: "—", to: refundMethodLabel(ch.refund_method) });
+  }
+  if (ch.refund_amount != null && ch.refund_amount !== "") {
+    rows.push({ label: "مبلغ الاسترداد", from: "—", to: `${fmtMoney(ch.refund_amount)} ر.س` });
+  }
+  if (ch.notes != null && String(ch.notes).trim() !== "") {
+    rows.push({ label: "ملاحظات", from: "—", to: fmtVal(ch.notes) });
+  }
+  if (!rows.length) {
+    rows.push({ label: "نوع الطلب", from: "—", to: "استرداد" });
+  }
+  return rows;
+}
+
+const typeOptions = ["الكل", "تعديل رحلة", "سحب عمولة وسيط", "طلب استرداد", "طلبات الدفعات", "طلبات الركاب", "مرتجعات"];
 
 const isPendingRequest = (req) => req.status === "معلق" || String(req.raw?.status ?? "").toLowerCase() === "pending";
 
@@ -81,6 +156,16 @@ const typeConfig = {
     bg: "bg-purple-50",
     icon: "text-purple-500",
     d: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z",
+  },
+  "سحب عمولة وسيط": {
+    bg: "bg-amber-50",
+    icon: "text-amber-600",
+    d: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
+  },
+  "طلب استرداد": {
+    bg: "bg-orange-50",
+    icon: "text-orange-600",
+    d: "M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6",
   },
   "طلبات الدفعات": {
     bg: "bg-blue-50",
@@ -117,6 +202,14 @@ function normalizeStatus(raw) {
 }
 
 function buildChanges(item) {
+  const reqType = String(item.request_type ?? "").toLowerCase();
+  if (reqType === "broker_withdraw") {
+    return buildBrokerWithdrawChanges(item);
+  }
+  if (reqType === "refund") {
+    return buildRefundProcessChanges(item);
+  }
+
   if (Array.isArray(item.changes) && item.changes.length) {
     return item.changes.map((ch) => ({
       label: ch.label || ch.field || ch.key || "حقل",
@@ -150,11 +243,14 @@ function normalizeRequest(item) {
   const statusInfo = normalizeStatus(item.status ?? item.request_status);
   const trip = item.trip ?? {};
   const created = item.created_at ?? item.date ?? "";
+  const requestType = String(item.request_type ?? "").toLowerCase();
+  const isBrokerWithdraw = requestType === "broker_withdraw";
+  const isRefundProcess = requestType === "refund";
 
   let date = "";
   let time = "";
   if (created) {
-    const d = new Date(created);
+    const d = new Date(String(created).replace(" ", "T"));
     if (!Number.isNaN(d.getTime())) {
       date = d.toLocaleDateString("ar-EG");
       time = d.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
@@ -165,13 +261,14 @@ function normalizeRequest(item) {
 
   return {
     id: item.id,
-    type: "تعديل رحلة",
+    type: isRefundProcess ? "طلب استرداد" : isBrokerWithdraw ? "سحب عمولة وسيط" : "تعديل رحلة",
     status: statusInfo.label,
     statusColor: statusInfo.color,
     tripId: item.trip_id ?? trip.id ?? item.tripId,
+    brokerId: item.broker_id ?? null,
     from: item.from ?? trip.from ?? trip.pickup_location ?? trip.origin ?? "",
     to: item.to ?? trip.to ?? trip.dropoff_location ?? trip.destination ?? "",
-    submittedBy: item.submitted_by ?? item.requested_by ?? item.user_name ?? item.user?.name ?? "—",
+    submittedBy: item.sales_name ?? item.submitted_by ?? item.requested_by ?? item.user_name ?? item.user?.name ?? "—",
     submittedFrom: item.submitted_from ?? item.requested_from ?? item.user_role ?? item.source ?? "—",
     date,
     time,
@@ -311,9 +408,54 @@ function normalizePassengerRequest(item) {
 function parseList(data) {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.value)) return data.value;
   if (Array.isArray(data?.requests)) return data.requests;
   if (Array.isArray(data?.trip_edit_requests)) return data.trip_edit_requests;
   return [];
+}
+
+function unwrapChangesObject(item) {
+  let ch = item?.changes;
+  if (typeof ch === "string") {
+    try {
+      ch = JSON.parse(ch);
+    } catch {
+      return item;
+    }
+  }
+  if (ch && typeof ch === "object" && !Array.isArray(ch)) {
+    return { ...item, changes: ch };
+  }
+  return item;
+}
+
+async function enrichBrokerWithdrawRequests(list) {
+  const brokerIds = [
+    ...new Set(
+      list
+        .filter((r) => String(r.request_type ?? "").toLowerCase() === "broker_withdraw" && r.broker_id != null)
+        .map((r) => r.broker_id),
+    ),
+  ];
+  if (!brokerIds.length) return list;
+
+  const names = new Map();
+  await Promise.all(
+    brokerIds.map(async (bid) => {
+      try {
+        const b = await fetchBrokerById(bid);
+        if (b?.name) names.set(String(bid), b.name);
+      } catch {
+        /* ignore */
+      }
+    }),
+  );
+
+  return list.map((item) => {
+    if (String(item.request_type ?? "").toLowerCase() !== "broker_withdraw") return item;
+    const name = names.get(String(item.broker_id));
+    return name ? { ...item, broker_name: name } : item;
+  });
 }
 
 export default function ApprovalsPage() {
@@ -351,10 +493,26 @@ export default function ApprovalsPage() {
           return [];
         }),
       ]);
-      setRequests(editRes ? parseList(editRes).map(normalizeRequest).filter(isPendingRequest) : []);
+      const rawEditList = editRes ? parseList(editRes).map(unwrapChangesObject) : [];
+      const enrichedEdits = rawEditList.length ? await enrichBrokerWithdrawRequests(rawEditList) : [];
+      const pendingEditRefundTripIds = new Set(
+        rawEditList
+          .filter(
+            (r) =>
+              String(r.request_type ?? "").toLowerCase() === "refund"
+              && String(r.status ?? "pending").toLowerCase() === "pending",
+          )
+          .map((r) => String(r.trip_id ?? "")),
+      );
+      setRequests(enrichedEdits.map(normalizeRequest).filter(isPendingRequest));
       setPaymentRequests(paymentsData.map(normalizePaymentRequest).filter(isPendingRequest));
       setPassengerRequests(passengerData.map(normalizePassengerRequest).filter(isPendingRequest));
-      setRefunds(refundsData.map(normalizeRefund).filter(isPendingRequest));
+      setRefunds(
+        refundsData
+          .map(normalizeRefund)
+          .filter(isPendingRequest)
+          .filter((r) => !pendingEditRefundTripIds.has(String(r.tripId ?? r.trip_id ?? ""))),
+      );
       if (!editRes && !paymentsData.length && !passengerData.length && !refundsData.length) {
         setError("تعذر تحميل الطلبات. يرجى التحقق من اتصال الشبكة.");
       }
@@ -476,12 +634,20 @@ export default function ApprovalsPage() {
       String(r.id).includes(q) ||
       String(r.tripId ?? "").includes(q) ||
       String(r.passengerName ?? "").includes(q) ||
-      String(r.requestKind ?? "").includes(q);
+      String(r.requestKind ?? "").includes(q) ||
+      (r.type === "طلب استرداد" && String(r.raw?.trip_id ?? "").includes(q));
     return matchType && matchSearch;
   });
 
   const renderEditRequest = (req) => {
-    const config = typeConfig["تعديل رحلة"];
+    const config = typeConfig[req.type] || typeConfig["تعديل رحلة"];
+    const changesTitle = req.type === "سحب عمولة وسيط"
+      ? "تفاصيل طلب السحب"
+      : req.type === "طلب استرداد"
+        ? "تفاصيل طلب الاسترداد"
+        : "التغييرات المطلوبة";
+    const isBrokerWithdraw = req.type === "سحب عمولة وسيط";
+    const isInfoOnlyChanges = isBrokerWithdraw || req.type === "طلب استرداد";
     return (
       <div key={`edit-${req.id}`} className="border border-gray-100 rounded-xl p-4 space-y-3 hover:bg-gray-50/40 transition-colors">
         <div className="flex items-center justify-end gap-2">
@@ -498,7 +664,10 @@ export default function ApprovalsPage() {
         <div className="text-right">
           {req.tripId && (
             <p className="text-sm font-bold text-gray-800">
-              #{req.tripId}
+              رحلة #{req.tripId}
+              {isBrokerWithdraw && req.brokerId != null && (
+                <span className="text-xs font-normal text-gray-500 mr-2">• وسيط #{req.brokerId}</span>
+              )}
               {(req.from || req.to) && (
                 <>
                   {" "}
@@ -510,7 +679,11 @@ export default function ApprovalsPage() {
             </p>
           )}
           <div className="flex items-center justify-end gap-2 mt-1 text-xs text-gray-400 flex-wrap">
-            <span>مقدم من: {req.submittedFrom} ({req.submittedBy})</span>
+            {req.type === "طلب استرداد" ? (
+              <span>مقدم الطلب: {req.submittedBy}</span>
+            ) : (
+              <span>مقدم من: {req.submittedFrom} ({req.submittedBy})</span>
+            )}
             {(req.date || req.time) && (
               <>
                 <span className="text-gray-300">•</span>
@@ -521,14 +694,23 @@ export default function ApprovalsPage() {
         </div>
 
         <div className="bg-gray-50 rounded-xl p-3 space-y-1.5">
-          <p className="text-xs font-semibold text-gray-500 text-right mb-2">التغييرات المطلوبة</p>
+          <p className="text-xs font-semibold text-gray-500 text-right mb-2">{changesTitle}</p>
           {req.changes.length > 0 ? (
             req.changes.map((ch, ci) => (
               <div key={ci} className="flex items-center justify-end gap-2 text-xs">
-                <span className="text-green-600 font-medium">{ch.to}</span>
-                <span className="text-gray-300">←</span>
-                <span className="text-red-400 line-through">{ch.from}</span>
-                <span className="text-gray-500 font-medium">{ch.label}:</span>
+                {isInfoOnlyChanges ? (
+                  <>
+                    <span className="text-gray-800 font-medium">{ch.to}</span>
+                    <span className="text-gray-500 font-medium">{ch.label}:</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-green-600 font-medium">{ch.to}</span>
+                    <span className="text-gray-300">←</span>
+                    <span className="text-red-400 line-through">{ch.from}</span>
+                    <span className="text-gray-500 font-medium">{ch.label}:</span>
+                  </>
+                )}
               </div>
             ))
           ) : (

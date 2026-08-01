@@ -13,6 +13,8 @@ import { ROLES, DEFAULT_ROLE_PERMISSIONS } from "./roles.js";
 const ROUTE_PRIORITY = [
   "/dashboard",
   "/trips",
+  "/reviews",
+  "/conversations",
   "/create-trip",
   "/clients",
   "/drivers",
@@ -27,6 +29,7 @@ const ROUTE_PRIORITY = [
   "/reports",
   "/reports/accounts",
   "/reports/employees",
+  "/employee-profile",
   "/permissions",
   "/system",
   "/accounts",

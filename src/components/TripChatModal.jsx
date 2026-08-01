@@ -12,7 +12,16 @@ import {
   tripChatDisplayText,
   tripMessageImages,
   tripMessageAudios,
+  buildTripConversationThreads,
+  formatChatDateTime,
+  driverDisplayName,
+  formatDriverContactName,
+  formatDriverPhoneLabel,
+  humanThreadLabel,
+  tripMessageMatchesThread,
+  enrichConversationThreads,
 } from "../services/tripChatService.js";
+import { fetchTripDetailsById } from "../services/tripService.js";
 import {
   parseLocationMessage,
   isMessageRead,
@@ -20,6 +29,21 @@ import {
   getDriverChatUserId,
 } from "../services/driverSaleChatService.js";
 import { createTripPaymentLink } from "../services/paymentLinkService.js";
+import {
+  computeTripUnreadByDriver,
+  markTripThreadRead,
+  subscribeTripChatUnread,
+} from "../lib/tripChatUnread.js";
+import { pickRecorderMimeType, audioExtensionForMime } from "../lib/chatAudioUpload.js";
+import { appendUniqueMessage } from "../lib/chatRealtime.js";
+import { useTripChatRealtime } from "../hooks/useChatRealtime.js";
+import {
+  collectStaffChatIds,
+  getTripChatSenderId,
+  isStaffChatId,
+} from "../lib/chatIdentity.js";
+import { getCurrentSale } from "../services/authService.js";
+import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
 
 function personName(person) {
   if (!person) return null;
@@ -40,20 +64,33 @@ function formatDuration(sec) {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-function previewText(message) {
+function previewText(message, attachments) {
   const location = parseLocationMessage(message);
   if (location) return "📍 موقع";
   const text = tripChatDisplayText(message);
   if (text) return text;
-  if (/تسجيل صوت/i.test(String(message ?? ""))) return "🎤 تسجيل صوت";
-  if (/صورة/i.test(String(message ?? ""))) return "📷 صورة";
+  const files = Array.isArray(attachments) ? attachments : [];
+  const hasAudio = files.some((u) => /\.(webm|ogg|mp3|m4a|wav|aac|opus|mpeg|mpga|3gp|amr)(\?|$)/i.test(String(u)) || String(u).includes("/trip_chat/"));
+  if (hasAudio || /AUDIO:|تسجيل صوت/i.test(String(message ?? ""))) return "🎤 تسجيل صوت";
+  if (files.length > 0 || /صورة|https?:\/\/.+\.(jpg|jpeg|png|gif|webp)/i.test(String(message ?? ""))) return "📷 صورة";
   return "رسالة";
 }
 
 /**
  * TripChatModal — محادثة رحلة: قائمة سائقين + شات + أزرار إجراءات
  */
-export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip = null, onTripUpdated }) {
+export default function TripChatModal({
+  isOpen,
+  onClose,
+  tripId,
+  tripLabel,
+  trip = null,
+  onTripUpdated,
+  embedded = false,
+  onActivity,
+  onConversationStats,
+}) {
+  const active = isOpen || embedded;
   const toast = useToast();
   const { user } = useAuth();
   const bottomRef = useRef(null);
@@ -72,6 +109,8 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
   const [recordSecs, setRecordSecs] = useState(0);
   const [assignOpen, setAssignOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [newDriverOpen, setNewDriverOpen] = useState(false);
+  const [newDriverSearch, setNewDriverSearch] = useState("");
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentLink, setPaymentLink] = useState("");
@@ -84,70 +123,108 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
   const recordTimerRef = useRef(null);
   const recordStreamRef = useRef(null);
 
-  const myId = user?.uid ?? "";
+  const myId = user?.uid ?? user?.id ?? "";
+  const staffIds = useMemo(
+    () => collectStaffChatIds({ sale: getCurrentSale(), fallbackId: myId }),
+    [myId],
+  );
+  const chatSenderId = useMemo(
+    () => getTripChatSenderId({ sale: getCurrentSale(), fallbackUserId: myId }),
+    [myId],
+  );
 
   useEffect(() => {
-    if (isOpen) setLocalTrip(trip);
-  }, [isOpen, trip]);
+    if (active) setLocalTrip(trip);
+  }, [active, trip]);
 
   const driverMap = useMemo(() => {
     const map = new Map();
     drivers.forEach((d) => {
       map.set(String(d.id), d);
+      const chatId = getDriverChatUserId(d);
+      if (chatId) map.set(String(chatId), d);
     });
     return map;
   }, [drivers]);
 
+  const resolveDriver = useCallback((id) => {
+    if (!id) return null;
+    return driverMap.get(String(id)) || null;
+  }, [driverMap]);
+
   const loadChatData = useCallback(async () => {
-    if (!tripId) return;
+    const normalizedTripId = normalizeTripId(tripId);
+    if (!normalizedTripId) return;
     setLoading(true);
     try {
-      const [msgs, driverList] = await Promise.all([
-        fetchTripChatMessages(tripId),
+      const [msgs, driverList, tripDetails] = await Promise.all([
+        fetchTripChatMessages(normalizedTripId),
         fetchAllDrivers(),
+        fetchTripDetailsById(normalizedTripId).catch(() => null),
       ]);
+
+      const tripRecord = tripDetails?.trip ?? tripDetails ?? trip;
+      if (tripRecord) setLocalTrip(tripRecord);
 
       setMessages(msgs);
       setDrivers(driverList);
 
-      const driverIds = new Set(driverList.map((d) => String(d.id)));
-      const involvedDriverIds = new Set();
-      msgs.forEach((m) => {
-        if (driverIds.has(String(m.sender_id))) involvedDriverIds.add(String(m.sender_id));
-        if (driverIds.has(String(m.receiver_id))) involvedDriverIds.add(String(m.receiver_id));
+      const tripDriver = tripRecord?.driver ?? trip?.driver ?? null;
+      const tripDriverId = tripRecord?.driver_id ?? trip?.driver_id ?? tripDriver?.id;
+      const rawThreads = buildTripConversationThreads(msgs, driverList, {
+        myId: chatSenderId || myId,
+        staffIds,
+        tripDriver,
+        tripDriverId,
+        tripId: normalizedTripId,
+      });
+      const threads = enrichConversationThreads(rawThreads, {
+        trip: tripRecord ?? trip,
+        drivers: driverList,
+        messages: msgs,
+        staffIds,
       });
 
-      const tripDriverId = trip?.driver_id ?? trip?.driver?.id;
-      if (tripDriverId && driverIds.has(String(tripDriverId))) {
-        involvedDriverIds.add(String(tripDriverId));
-      }
+      const nextSelected = (() => {
+        const fallbackKey = threads[0]?.key ?? (msgs.length ? `trip-${normalizedTripId}` : "");
+        return fallbackKey ? String(fallbackKey) : "";
+      })();
 
-      setSelectedDriverId((prev) => {
-        if (prev && involvedDriverIds.has(prev)) return prev;
-        return [...involvedDriverIds][0] ?? "";
+      setSelectedDriverId(nextSelected);
+
+      logTripChat("modal.loaded", {
+        listTripId: normalizedTripId,
+        apiMessageCount: msgs.length,
+        threadCount: threads.length,
+        selectedDriverId: nextSelected,
+        threadKeys: threads.map((t) => t.key),
       });
     } catch (err) {
+      logTripChat("modal.error", { tripId: normalizeTripId(tripId), message: err.message });
       toast.error(err.message || "فشل تحميل المحادثة");
     } finally {
       setLoading(false);
     }
-  }, [tripId, trip, toast]);
+  }, [tripId, trip, toast, myId, chatSenderId, staffIds]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!active) return;
+    setSelectedDriverId("");
     setInputText("");
     setAttachments([]);
     setAssignOpen(false);
     setEditOpen(false);
+    setNewDriverOpen(false);
+    setNewDriverSearch("");
     setPaymentOpen(false);
     setPaymentLink("");
     setLinkCopied(false);
     stickToBottomRef.current = true;
     loadChatData();
-  }, [isOpen, loadChatData]);
+  }, [active, loadChatData]);
 
   useEffect(() => {
-    if (isOpen) return undefined;
+    if (active) return undefined;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try { mediaRecorderRef.current.stop(); } catch { /* ignore */ }
     }
@@ -156,17 +233,16 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
     setRecording(false);
     setRecordSecs(0);
     return undefined;
-  }, [isOpen]);
+  }, [active]);
 
-  useEffect(() => {
-    if (!isOpen || !tripId) return undefined;
-    const timer = setInterval(() => {
-      fetchTripChatMessages(tripId)
-        .then(setMessages)
-        .catch(() => {});
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [isOpen, tripId]);
+  useTripChatRealtime(
+    tripId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+      onActivity?.();
+    }, [onActivity]),
+    active && Boolean(tripId),
+  );
 
   const scrollMessagesToBottom = useCallback((force = false) => {
     const el = messagesScrollRef.current;
@@ -192,56 +268,157 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
   }, [messages, scrollMessagesToBottom]);
 
   const isDriverId = useCallback(
-    (id) => driverMap.has(String(id)),
-    [driverMap]
+    (id) => Boolean(resolveDriver(id)),
+    [resolveDriver],
   );
 
-  const driverOptions = useMemo(() => {
-    const driverIds = new Set(drivers.map((d) => String(d.id)));
-    const involved = new Set();
-    messages.forEach((m) => {
-      if (driverIds.has(String(m.sender_id))) involved.add(String(m.sender_id));
-      if (driverIds.has(String(m.receiver_id))) involved.add(String(m.receiver_id));
+  /** محادثات السائقين فقط من رسائل الرحلة + اسم السائق وآخر تاريخ */
+  const conversationThreads = useMemo(() => {
+    const tripDriver = localTrip?.driver ?? trip?.driver ?? null;
+    const tripDriverId = localTrip?.driver_id ?? trip?.driver_id ?? tripDriver?.id;
+    const raw = buildTripConversationThreads(messages, drivers, {
+      myId: chatSenderId || myId,
+      staffIds,
+      tripDriver,
+      tripDriverId,
+      tripId: normalizeTripId(tripId),
     });
+    return enrichConversationThreads(raw, {
+      trip: localTrip ?? trip,
+      drivers,
+      messages,
+      staffIds,
+    });
+  }, [messages, drivers, myId, chatSenderId, staffIds, localTrip, trip, tripId]);
 
-    const tripDriverId = localTrip?.driver_id ?? localTrip?.driver?.id ?? trip?.driver_id ?? trip?.driver?.id;
-    if (tripDriverId && driverIds.has(String(tripDriverId))) {
-      involved.add(String(tripDriverId));
+  const conversationThreadsWithDraft = useMemo(() => {
+    const base = [...conversationThreads];
+    if (!selectedDriverId) return base;
+    if (base.some((t) => String(t.key) === String(selectedDriverId))) return base;
+    const d = resolveDriver(selectedDriverId);
+    if (!d) return base;
+    const chatId = getDriverChatUserId(d) || String(d.id);
+    const participantIds = new Set([String(d.id), chatId].filter(Boolean));
+    return [
+      {
+        key: String(d.id),
+        partnerId: chatId,
+        driver: d,
+        name: formatDriverContactName(d) || formatDriverPhoneLabel(d) || "محادثة",
+        phone: d.phone || "",
+        lastMessage: null,
+        lastAt: Date.now(),
+        participantIds,
+        isDraft: true,
+      },
+      ...base,
+    ].sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  }, [conversationThreads, selectedDriverId, resolveDriver]);
+
+  const filterMessageToThread = useCallback((m, thread) => {
+    if (!thread) return false;
+    if (thread.isDraft) return false;
+    if (thread.isTripFallback) return true;
+    return tripMessageMatchesThread(m, thread, { staff: staffIds, resolve: resolveDriver });
+  }, [staffIds, resolveDriver]);
+
+  const matchesSelectedThread = useCallback((m, selectedId) => {
+    if (!selectedId) return false;
+    const thread = conversationThreadsWithDraft.find((t) => String(t.key) === String(selectedId));
+    return filterMessageToThread(m, thread);
+  }, [conversationThreadsWithDraft, filterMessageToThread]);
+
+  const startChatWithDriver = useCallback((d) => {
+    if (!d?.id) return;
+    setSelectedDriverId(String(d.id));
+    setNewDriverOpen(false);
+    setNewDriverSearch("");
+    stickToBottomRef.current = true;
+  }, []);
+
+  const handleClose = useCallback(() => {
+    const tid = normalizeTripId(tripId);
+    if (tid && conversationThreads.length && onConversationStats) {
+      onConversationStats({
+        tripId: tid,
+        conversationsCount: conversationThreads.length,
+      });
     }
-
-    return drivers.filter((d) => involved.has(String(d.id)));
-  }, [drivers, messages, localTrip, trip]);
-
-  const driverLastMessage = useMemo(() => {
-    const map = new Map();
-    messages.forEach((m) => {
-      const sender = String(m.sender_id);
-      const receiver = String(m.receiver_id);
-      const touch = (id) => {
-        if (!driverMap.has(id)) return;
-        const prev = map.get(id);
-        if (!prev || new Date(m.created_at) > new Date(prev.created_at)) {
-          map.set(id, m);
-        }
-      };
-      touch(sender);
-      touch(receiver);
-    });
-    return map;
-  }, [messages, driverMap]);
+    onClose?.();
+  }, [tripId, conversationThreads.length, onConversationStats, onClose]);
 
   const threadMessages = useMemo(() => {
-    if (!selectedDriverId) return [];
-    const driverId = String(selectedDriverId);
+    const sorted = [...messages].sort(
+      (a, b) => new Date(a.created_at) - new Date(b.created_at),
+    );
+    if (!sorted.length || !selectedDriverId) return [];
 
-    return messages
-      .filter((m) => {
-        const sender = String(m.sender_id);
-        const receiver = String(m.receiver_id);
-        return sender === driverId || receiver === driverId;
-      })
-      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-  }, [messages, selectedDriverId]);
+    const thread = conversationThreadsWithDraft.find(
+      (t) => String(t.key) === String(selectedDriverId),
+    );
+    if (!thread) return [];
+    if (thread.isDraft) return [];
+    return sorted.filter((m) => filterMessageToThread(m, thread));
+  }, [messages, selectedDriverId, conversationThreadsWithDraft, filterMessageToThread]);
+
+  useEffect(() => {
+    if (!active) return;
+    logTripChat("modal.view", {
+      tripId: normalizeTripId(tripId),
+      messagesInState: messages.length,
+      threadMessagesShown: threadMessages.length,
+      selectedDriverId,
+      threadCount: conversationThreads.length,
+    });
+  }, [active, tripId, messages.length, threadMessages.length, selectedDriverId, conversationThreads.length]);
+
+  const selectedThread = useMemo(
+    () => conversationThreadsWithDraft.find((t) => String(t.key) === String(selectedDriverId)) || null,
+    [conversationThreadsWithDraft, selectedDriverId],
+  );
+
+  const selectedDriver = selectedThread?.driver || resolveDriver(selectedDriverId);
+
+  const selectedDriverLabel = useMemo(() => {
+    if (!selectedDriverId) return "اختاري محادثة من القائمة";
+    if (selectedThread?.isDraft) {
+      return humanThreadLabel(selectedThread, localTrip?.driver ?? trip?.driver);
+    }
+    if (selectedThread && !selectedThread.lastMessage && !selectedThread.isTripFallback) {
+      return "محادثة";
+    }
+    const label = selectedThread
+      ? humanThreadLabel(selectedThread, localTrip?.driver ?? trip?.driver)
+      : driverDisplayName(selectedDriver)
+        || driverDisplayName(localTrip?.driver ?? trip?.driver);
+    return label || "محادثة";
+  }, [selectedDriverId, selectedThread, selectedDriver, localTrip, trip]);
+
+  const [unreadTick, setUnreadTick] = useState(0);
+  useEffect(() => subscribeTripChatUnread(() => setUnreadTick((n) => n + 1)), []);
+
+  const unreadStats = useMemo(() => {
+    void unreadTick;
+    return computeTripUnreadByDriver(messages, conversationThreads, {
+      tripId,
+      myId: chatSenderId || myId,
+    });
+  }, [messages, conversationThreads, tripId, myId, chatSenderId, unreadTick]);
+
+  const markSelectedThreadRead = useCallback(() => {
+    if (!tripId || !selectedDriverId) return;
+    const threadMsgs = messages.filter((m) => matchesSelectedThread(m, selectedDriverId));
+    const latest = threadMsgs.reduce((max, m) => {
+      const t = m?.created_at ? new Date(m.created_at).getTime() : 0;
+      return t > max ? t : max;
+    }, Date.now());
+    markTripThreadRead(tripId, selectedDriverId, latest);
+  }, [tripId, selectedDriverId, messages, matchesSelectedThread]);
+
+  useEffect(() => {
+    if (!active || !selectedDriverId) return;
+    markSelectedThreadRead();
+  }, [active, selectedDriverId, messages.length, markSelectedThreadRead]);
 
   const handlePickFiles = (e) => {
     const files = Array.from(e.target.files || []).filter(
@@ -267,34 +444,27 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
     setRecordSecs(0);
   };
 
-  const pickAudioMimeType = () => {
-    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
-    const candidates = [
-      "audio/webm;codecs=opus",
-      "audio/webm",
-      "audio/mp4",
-      "audio/ogg;codecs=opus",
-      "audio/ogg",
-      "audio/aac",
-      "audio/mpeg",
-    ];
-    return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || "";
-  };
-
   const deliverMessage = useCallback(async ({ text = "", files = [] }) => {
-    const driver = driverMap.get(String(selectedDriverId));
-    const uploadReceiverId = getDriverChatUserId(driver) || selectedDriverId;
-    await sendTripChatMessage({
+    const driver = selectedThread?.driver || driverMap.get(String(selectedDriverId));
+    const chatReceiverId = selectedThread?.partnerId
+      || getDriverChatUserId(driver)
+      || selectedDriverId;
+    const res = await sendTripChatMessage({
       tripId,
-      senderId: myId,
-      receiverId: selectedDriverId,
-      uploadReceiverId,
+      senderId: chatSenderId || myId,
+      receiverId: chatReceiverId,
+      uploadReceiverId: chatReceiverId,
       message: text,
       attachments: files,
     });
-    const msgs = await fetchTripChatMessages(tripId);
-    setMessages(msgs);
-  }, [tripId, myId, selectedDriverId, driverMap]);
+    const newMsg = res?.data;
+    if (newMsg) {
+      setMessages((prev) => appendUniqueMessage(prev, newMsg));
+    } else {
+      const msgs = await fetchTripChatMessages(tripId);
+      setMessages(msgs);
+    }
+  }, [tripId, myId, chatSenderId, selectedDriverId, selectedThread, driverMap]);
 
   const startRecording = async () => {
     if (recording || sending) return;
@@ -327,7 +497,7 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
       recordStreamRef.current = stream;
       recordChunksRef.current = [];
 
-      const mimeType = pickAudioMimeType();
+      const mimeType = pickRecorderMimeType();
       let recorder;
       try {
         recorder = mimeType
@@ -361,11 +531,7 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
           toast.error("التسجيل فارغ — جرّبي مرة أخرى");
           return;
         }
-        const ext = blobType.includes("mp4") || blobType.includes("aac") || blobType.includes("mpeg")
-          ? "m4a"
-          : blobType.includes("ogg")
-            ? "ogg"
-            : "webm";
+        const ext = audioExtensionForMime(blobType);
         const file = new File(chunks, `voice-${Date.now()}.${ext}`, {
           type: blobType || "audio/webm",
         });
@@ -400,15 +566,15 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
       recordTimerRef.current = setInterval(() => {
         setRecordSecs((s) => {
           const next = s + 1;
-          // السيرفر مش بيقبل رفع صوت — التسجيل بيتبعت جوّه الرسالة بحد أقصى قصير
-          if (next >= 20) {
+          // السيرفر بيقبل رفع الصوت عبر driver-sale-chat — حد عملي للتسجيل
+          if (next >= 120) {
             const rec = mediaRecorderRef.current;
             if (rec && rec.state === "recording") {
               try {
                 rec.requestData?.();
                 rec.stop();
               } catch { /* ignore */ }
-              toast.info("تم إيقاف التسجيل تلقائيًا (الحد الأقصى ٢٠ ثانية)");
+              toast.info("تم إيقاف التسجيل تلقائيًا (الحد الأقصى دقيقتان)");
             }
           }
           return next;
@@ -556,20 +722,13 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
     }
   };
 
-  const selectedDriver = driverMap.get(String(selectedDriverId));
   const editTrip = localTrip || trip;
 
-  return (
-    <>
-      <AppModal
-        isOpen={isOpen}
-        onClose={onClose}
-        title={`محادثة الرحلة #${tripId}`}
-        subtitle={tripLabel}
-        size="2xl"
-        bodyScroll={false}
-      >
-        <div className="flex flex-col h-[min(70vh,620px)] -mx-1 overflow-hidden rounded-2xl border border-gray-200" dir="rtl">
+  if (!active && !embedded) return null;
+  if (embedded && !tripId) return null;
+
+  const chatPanel = (
+        <div className={`flex flex-col overflow-hidden rounded-2xl border border-gray-200 ${embedded ? "h-full" : "h-[min(70vh,620px)] -mx-1"}`} dir="rtl">
           {/* أزرار الإجراءات */}
           <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2.5 bg-white border-b border-gray-200">
             <button
@@ -605,52 +764,148 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
           </div>
 
           <div className="flex flex-1 min-h-0 overflow-hidden">
-            {/* قائمة السائقين */}
             <aside className="w-[210px] sm:w-[240px] shrink-0 border-l border-gray-200 bg-[#f0f2f5] flex flex-col">
               <div className="px-3 py-2.5 border-b border-gray-200 bg-white">
-                <p className="text-xs font-bold text-gray-700">السائقون على الرحلة</p>
-                <p className="text-[10px] text-gray-400 mt-0.5">{driverOptions.length} سائق</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-gray-700">محادثات الرحلة</p>
+                  <div className="flex items-center gap-1.5">
+                    {unreadStats.unreadMessages > 0 && (
+                      <span className="text-[10px] font-bold text-white bg-red-500 rounded-full px-2 py-0.5">
+                        {unreadStats.unreadMessages}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      title="بدء محادثة مع سائق جديد"
+                      onClick={() => { setNewDriverOpen((v) => !v); setNewDriverSearch(""); }}
+                      className="w-6 h-6 rounded-full bg-[#075e54] text-white flex items-center justify-center hover:bg-[#128c7e] transition-colors text-base leading-none"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[10px] text-gray-400 mt-0.5">
+                  {conversationThreads.length} محادثة
+                  {unreadStats.unreadDrivers > 0 ? ` · ${unreadStats.unreadDrivers} غير مقروء` : ""}
+                </p>
+                {newDriverOpen && (
+                  <div className="mt-2">
+                    <input
+                      autoFocus
+                      type="text"
+                      value={newDriverSearch}
+                      onChange={(e) => setNewDriverSearch(e.target.value)}
+                      placeholder="ابحث بالاسم أو الجوال..."
+                      className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs text-right outline-none focus:border-[#075e54]/50 focus:ring-1 focus:ring-[#075e54]/20"
+                    />
+                    <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-md divide-y divide-gray-50">
+                      {drivers
+                        .filter((d) => {
+                          const q = newDriverSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          const name = formatDriverContactName(d).toLowerCase();
+                          return (
+                            name.includes(q)
+                            || String(d.phone || "").includes(q)
+                            || String(d.id).toLowerCase().includes(q)
+                          );
+                        })
+                        .slice(0, 30)
+                        .map((d) => {
+                          const name = formatDriverContactName(d) || "بدون اسم";
+                          const phone = formatDriverPhoneLabel(d);
+                          return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => startChatWithDriver(d)}
+                            className="w-full text-right px-3 py-2.5 text-xs hover:bg-[#e8f5f3] transition-colors"
+                          >
+                            <p className="font-semibold text-gray-800 truncate">{name}</p>
+                            {phone ? (
+                              <p className="text-[10px] text-gray-400 mt-0.5 truncate" dir="ltr">{phone}</p>
+                            ) : null}
+                          </button>
+                          );
+                        })}
+                      {drivers.filter((d) => {
+                        const q = newDriverSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return formatDriverContactName(d).toLowerCase().includes(q) || String(d.phone || "").includes(q) || String(d.id).toLowerCase().includes(q);
+                      }).length === 0 && (
+                        <p className="text-center text-xs text-gray-400 py-3">لا توجد نتائج</p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex-1 overflow-y-auto">
-                {loading && driverOptions.length === 0 ? (
+                {loading && conversationThreads.length === 0 ? (
                   <div className="flex justify-center py-8">
                     <div className="w-6 h-6 border-2 border-[#075e54] border-t-transparent rounded-full animate-spin" />
                   </div>
-                ) : driverOptions.length === 0 ? (
+                ) : conversationThreadsWithDraft.length === 0 ? (
                   <p className="text-center text-xs text-gray-500 px-3 py-8 leading-relaxed">
-                    لا يوجد سائقون راسلوا هذه الرحلة بعد
+                    لا توجد محادثات على هذه الرحلة بعد
                   </p>
                 ) : (
-                  driverOptions.map((d) => {
-                    const id = String(d.id);
-                    const active = id === String(selectedDriverId);
-                    const last = driverLastMessage.get(id);
+                  conversationThreadsWithDraft.map((thread) => {
+                    const active = String(thread.key) === String(selectedDriverId);
+                    const last = thread.lastMessage;
+                    const displayName = thread.isDraft
+                      ? humanThreadLabel(thread, localTrip?.driver ?? trip?.driver)
+                      : thread.lastMessage
+                        ? humanThreadLabel(thread, localTrip?.driver ?? trip?.driver)
+                        : "محادثة";
+                    const unread = unreadStats.byDriver.get(String(thread.key)) || 0;
                     return (
                       <button
-                        key={d.id}
+                        key={thread.key}
                         type="button"
-                        onClick={() => setSelectedDriverId(id)}
+                        onClick={() => setSelectedDriverId(thread.key)}
                         className={`w-full text-right px-3 py-3 border-b border-gray-200/80 transition-colors ${
-                          active ? "bg-white border-r-2 border-r-[#075e54]" : "hover:bg-white/70"
+                          active
+                            ? "bg-white border-r-2 border-r-[#075e54]"
+                            : unread > 0
+                              ? "bg-red-50/70 hover:bg-red-50"
+                              : "hover:bg-white/70"
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
-                          <div className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold shrink-0 ${
+                          <div className={`relative w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold shrink-0 ${
                             active ? "bg-[#075e54] text-white" : "bg-[#128c7e]/20 text-[#075e54]"
                           }`}>
-                            {(personName(d) || "؟")[0]}
+                            {(displayName || "؟")[0]}
+                            {unread > 0 && !active && (
+                              <span className="absolute -top-0.5 -left-0.5 min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center border-2 border-[#f0f2f5]">
+                                {unread > 99 ? "99+" : unread}
+                              </span>
+                            )}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-bold text-gray-800 truncate">{personName(d) || "سائق"}</p>
-                            <p className="text-[11px] text-gray-500 truncate mt-0.5">
-                              {last ? previewText(last.message) : (d.phone || "بدون رسائل")}
+                            <p className={`text-sm truncate ${unread > 0 ? "font-extrabold text-gray-900" : "font-bold text-gray-800"}`}>
+                              {displayName}
+                            </p>
+                            <p className={`text-[11px] truncate mt-0.5 ${unread > 0 ? "text-gray-700 font-medium" : "text-gray-500"}`}>
+                              {thread.isDraft
+                                ? "محادثة جديدة"
+                                : last
+                                  ? previewText(last.message, last.attachments)
+                                  : (formatDriverPhoneLabel(thread.driver) || "بدون رسائل")}
                             </p>
                           </div>
-                          {last?.created_at && (
-                            <span className="text-[10px] text-gray-400 shrink-0 self-start mt-0.5">
-                              {formatTime(last.created_at)}
-                            </span>
-                          )}
+                          <div className="shrink-0 self-start mt-0.5 flex flex-col items-end gap-1">
+                            {last?.created_at && (
+                              <span className="text-[10px] text-gray-400">
+                                {formatChatDateTime(last.created_at)}
+                              </span>
+                            )}
+                            {unread > 0 && (
+                              <span className="min-w-[1.25rem] h-5 px-1.5 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                                {unread > 99 ? "99+" : unread}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </button>
                     );
@@ -663,14 +918,14 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
             <div className="flex-1 flex flex-col min-w-0">
               <div className="shrink-0 flex items-center gap-3 px-4 py-3 bg-[#075e54] text-white">
                 <div className="w-10 h-10 rounded-full bg-[#128c7e] flex items-center justify-center text-sm font-bold shrink-0">
-                  {(personName(selectedDriver) || "؟")[0]}
+                  {(selectedDriverLabel || "؟")[0]}
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold truncate">
-                    {selectedDriver ? personName(selectedDriver) : "اختاري سائقًا من القائمة"}
+                    {selectedDriverLabel}
                   </p>
-                  <p className="text-[11px] text-white/70 truncate">
-                    {selectedDriver?.phone || "محادثة الرحلة"}
+                  <p className="text-[11px] text-white/70 truncate" dir="ltr">
+                    {formatDriverPhoneLabel(selectedDriver) || selectedThread?.phone || "محادثة الرحلة"}
                   </p>
                 </div>
               </div>
@@ -690,7 +945,7 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
                   </div>
                 ) : !selectedDriverId ? (
                   <p className="text-center text-sm text-gray-500 py-10 bg-white/60 rounded-xl mx-4 px-4">
-                    اختاري سائقًا من القائمة الجانبية لعرض المحادثة
+                    اختاري محادثة من القائمة الجانبية
                   </p>
                 ) : threadMessages.length === 0 ? (
                   <p className="text-center text-sm text-gray-500 py-10 bg-white/60 rounded-xl mx-4 px-4">
@@ -698,7 +953,10 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
                   </p>
                 ) : (
                   threadMessages.map((m, i) => {
-                    const isOutgoing = !isDriverId(m.sender_id);
+                    const isOutgoing = isStaffChatId(m.sender_id, staffIds)
+                      || String(m.sender_id) === String(chatSenderId)
+                      || String(m.sender_id) === String(myId)
+                      || (!chatSenderId && !myId && !isDriverId(m.sender_id));
                     const prev = threadMessages[i - 1];
                     const showDate = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
                     const images = tripMessageImages(m);
@@ -916,7 +1174,24 @@ export default function TripChatModal({ isOpen, onClose, tripId, tripLabel, trip
             </div>
           </div>
         </div>
-      </AppModal>
+  );
+
+  return (
+    <>
+      {embedded ? (
+        chatPanel
+      ) : (
+        <AppModal
+          isOpen={isOpen}
+          onClose={handleClose}
+          title={`محادثة الرحلة #${tripId}`}
+          subtitle={tripLabel}
+          size="2xl"
+          bodyScroll={false}
+        >
+          {chatPanel}
+        </AppModal>
+      )}
 
       <AssignTripModal
         isOpen={assignOpen}

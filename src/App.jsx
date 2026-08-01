@@ -23,13 +23,19 @@ import BrokersPage from "./components/BrokersPage";
 import CreateTripPage from "./components/CreateTripPage";
 import NewTripFormPage from "./components/NewTripFormPage";
 import ApprovalsPage from "./components/ApprovalsPage";
+import AuthorizationsPage from "./components/AuthorizationsPage";
 import PermissionsPage from "./components/PermissionsPage";
 import SystemManagementPage from "./components/SystemManagementPage";
 import AccountsPage from "./components/accounts/AccountsPage";
 import DriverAccountsPage from "./components/accounts/DriverAccountsPage";
+import AccountRequestsPage from "./components/accounts/AccountRequestsPage";
 import ReportsPage from "./components/ReportsPage";
 import EmployeeReportsPage from "./components/EmployeeReportsPage";
+import EmployeeProfilePage from "./components/EmployeeProfilePage";
+import ReviewsPage from "./components/ReviewsPage";
+import ConversationsPage from "./components/ConversationsPage";
 import NotFoundPage from "./components/NotFoundPage";
+import ChangelogPage from "./components/ChangelogPage";
 
 function AdminPage({ children }) {
   return (
@@ -69,12 +75,18 @@ export default function App() {
           <Route path="/reports" element={<Navigate to="/reports/accounts" replace />} />
           <Route path="/reports/accounts" element={<AdminPage><ReportsPage /></AdminPage>} />
           <Route path="/reports/employees" element={<AdminPage><EmployeeReportsPage /></AdminPage>} />
+          <Route path="/employee-profile" element={<AdminPage><EmployeeProfilePage /></AdminPage>} />
+          <Route path="/reviews" element={<AdminPage><ReviewsPage /></AdminPage>} />
+          <Route path="/conversations" element={<AdminPage><ConversationsPage /></AdminPage>} />
           <Route path="/activity" element={<AdminPage><ActivityLogPage /></AdminPage>} />
           <Route path="/approvals" element={<AdminPage><ApprovalsPage /></AdminPage>} />
+          <Route path="/authorizations" element={<AdminPage><AuthorizationsPage /></AdminPage>} />
           <Route path="/permissions" element={<AdminPage><PermissionsPage /></AdminPage>} />
           <Route path="/system" element={<AdminPage><SystemManagementPage /></AdminPage>} />
           <Route path="/accounts" element={<Navigate to="/accounts/drivers" replace />} />
           <Route path="/accounts/drivers" element={<AdminPage><DriverAccountsPage /></AdminPage>} />
+          <Route path="/accounts/requests" element={<Navigate to="/accounts/requests/withdrawal" replace />} />
+          <Route path="/accounts/requests/:type" element={<AdminPage><AccountRequestsPage /></AdminPage>} />
           <Route path="/accounts/:tab" element={<AdminPage><AccountsPage /></AdminPage>} />
           <Route path="/settings" element={<AdminPage><SettingsPage /></AdminPage>} />
           <Route path="/rewards" element={<AdminPage><RewardsPage /></AdminPage>} />
@@ -85,6 +97,7 @@ export default function App() {
           <Route path="/brokers" element={<AdminPage><BrokersPage /></AdminPage>} />
           <Route path="/create-trip" element={<AdminPage><CreateTripPage /></AdminPage>} />
           <Route path="/new-trip" element={<AdminPage><NewTripFormPage /></AdminPage>} />
+          <Route path="/changelog" element={<AdminPage><ChangelogPage /></AdminPage>} />
 
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

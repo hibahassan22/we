@@ -32,6 +32,7 @@ import {
 } from "../services/customerService.js";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from "../lib/tripMapLocation.js";
 
 const TABS = [
   { id: "trip", label: "بيانات الرحلة" },
@@ -65,6 +66,9 @@ function statusBadgeClass(status) {
   const s = String(status ?? "");
   if (s.includes("معلق") || s === "suspended") return "border-[#c9a84c] text-[#c9a84c] bg-[#fffcf5]";
   if (s.includes("تم") || s === "completed") return "border-emerald-400 text-emerald-600 bg-emerald-50";
+  if (s === "كنسل" || s.toLowerCase() === "cancel" || s.toLowerCase() === "knsl") {
+    return "border-rose-500 text-rose-700 bg-rose-50";
+  }
   if (s.includes("ملغ") || s === "cancelled") return "border-red-400 text-red-600 bg-red-50";
   if (s.includes("معروض") || s === "offered") return "border-purple-400 text-purple-600 bg-purple-50";
   if (s.includes("تنفيذ") || s === "progress") return "border-blue-400 text-blue-600 bg-blue-50";
@@ -79,6 +83,8 @@ function normalizeTripStatus(trip) {
     suspended: "معلقة",
     completed: "تم",
     cancelled: "ملغية",
+    cancel: "كنسل",
+    knsl: "كنسل",
     progress: "قيد التنفيذ",
     in_progress: "قيد التنفيذ",
   };
@@ -186,11 +192,26 @@ function SectionTitle({ children }) {
   );
 }
 
-function FieldCol({ label, value, dir }) {
+function FieldCol({ label, value, dir, hint, hintHref }) {
   return (
     <div className="text-right">
       <p className="text-gray-400 text-xs mb-1">{label}</p>
       <p className="text-gray-800 text-xs font-medium" dir={dir}>{value ?? "—"}</p>
+      {hint && (
+        hintHref ? (
+          <a
+            href={hintHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[10px] text-amber-700 hover:underline mt-0.5 inline-block"
+            dir="ltr"
+          >
+            {hint}
+          </a>
+        ) : (
+          <p className="text-[10px] text-gray-400 mt-0.5" dir="ltr">{hint}</p>
+        )
+      )}
     </div>
   );
 }
@@ -518,6 +539,9 @@ export default function TripDetailsPage() {
   const ourCommission = Number(trip.our_commission ?? 0);
   const driverId = trip.driver?.id ?? trip.driver_id;
   const operationDayIds = mapOperationDayIds(trip.operation_days ?? trip.days);
+  const mapPoints = extractTripMapPoints(trip);
+  const fromMapLabel = formatMapCoords(mapPoints.from);
+  const toMapLabel = formatMapCoords(mapPoints.to);
 
   return (
     <div className="w-full flex flex-col gap-5" dir="rtl">
@@ -582,8 +606,18 @@ export default function TripDetailsPage() {
               <div>
                 <SectionTitle>مسار الرحلة</SectionTitle>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <FieldCol label="نقطة الانطلاق:" value={trip.from ?? trip.start_point} />
-                  <FieldCol label="نقطة الوصول:" value={trip.to ?? trip.end_point} />
+                  <FieldCol
+                    label="نقطة الانطلاق:"
+                    value={trip.from ?? trip.start_point}
+                    hint={fromMapLabel || undefined}
+                    hintHref={mapsUrlForPoint(mapPoints.from) || undefined}
+                  />
+                  <FieldCol
+                    label="نقطة الوصول:"
+                    value={trip.to ?? trip.end_point}
+                    hint={toMapLabel || undefined}
+                    hintHref={mapsUrlForPoint(mapPoints.to) || undefined}
+                  />
                   <FieldCol label="المدينة:" value={trip.city ?? trip.region} />
                 </div>
               </div>

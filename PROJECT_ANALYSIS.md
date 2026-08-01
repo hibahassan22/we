@@ -56,7 +56,7 @@ This means during development, relative `/api` calls are proxied. In production,
 |---|---|---|
 | `GET /api/dashboard-counts` | GET | DashboardPage |
 | `GET /api/trips` | GET | TripsListPage, SupportPage |
-| `POST /api/trips/:id/add-payment` | POST | TripsListPage (AddPaymentModal) |
+| `POST /api/trips/:id/add-paymenttest` | POST | AddPaymentModal (`tripService.addTripPayment`) |
 | `GET /api/drivers` | GET | DriversPage, SupportPage |
 | `POST /api/drivers` | POST | DriversPage (DriverFormModal) |
 | `POST /api/driverstest/update/:id` | POST | DriversPage (DriverFormModal edit) |

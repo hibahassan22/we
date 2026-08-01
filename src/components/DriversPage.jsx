@@ -13,12 +13,43 @@ import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import { bannerImage } from "../lib/images.js";
 import { exportToExcel } from "../lib/exportExcel.js";
+import ExportColumnsModal from "./ExportColumnsModal.jsx";
+import ColVisibilityToggle from "./ui/ColVisibilityToggle";
+import DateRangeFilter, { filterByDateRange } from "./ui/DateRangeFilter";
 import { useAuth } from "../hooks/useAuth.js";
 import { getCurrentSale } from "../services/authService.js";
 import { createDriverViolation } from "../services/driverViolationsService.js";
 import { fetchBrokers } from "../services/brokerService.js";
 import { getDriverBankingData } from "../lib/driverBanking.js";
 const BASE = "https://drivo1.elmoroj.com/api";
+
+const EXPORT_COLUMNS = [
+  { key: "name",               label: "الاسم" },
+  { key: "phone",              label: "رقم الهاتف" },
+  { key: "address",            label: "المدينة" },
+  { key: "car_type",           label: "نوع السيارة" },
+  { key: "is_broker",          label: "وسيط" },
+  { key: "status",             label: "حالة الحساب" },
+  { key: "balance",            label: "الرصيد (ر.س)" },
+  { key: "banking_status",     label: "الحالة البنكية" },
+  { key: "trips_count",        label: "عدد الرحلات" },
+  { key: "profile_completion", label: "اكتمال الملف (%)" },
+];
+
+const DRIVERS_COL_LABEL = Object.fromEntries(EXPORT_COLUMNS.map((c) => [c.key, c.label]));
+
+const DRIVERS_COLUMNS = [
+  { key: "name",               label: "الاسم" },
+  { key: "phone",              label: "رقم الهاتف" },
+  { key: "address",            label: "المدينة" },
+  { key: "car_type",           label: "نوع السيارة" },
+  { key: "is_broker",          label: "وسيط" },
+  { key: "status",             label: "حالة الحساب" },
+  { key: "balance",            label: "الرصيد" },
+  { key: "banking_status",     label: "الحالة البنكية" },
+  { key: "trips_count",        label: "عدد الرحلات" },
+  { key: "profile_completion", label: "اكتمال الملف" },
+];
 
 function phoneDigits(phone) {
   return String(phone || "").replace(/\D/g, "").slice(-10);
@@ -469,6 +500,13 @@ export default function DriversPage() {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [brokerDriverIds, setBrokerDriverIds] = useState(() => new Set());
   const [brokerPhones, setBrokerPhones] = useState(() => new Set());
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterBanking, setFilterBanking] = useState("");
+  const [filterBroker, setFilterBroker] = useState("");
+  const [filterDateRange, setFilterDateRange] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState(new Set());
+  const toggleCol = (key) => setHiddenCols((prev) => { const next = new Set(prev); next.has(key) ? next.delete(key) : next.add(key); return next; });
   const closeGlobalModal = () => setModalState({ type: null, driver: null });
   const toast = useToast();
   const { statusLabel, statusColor, statuses } = useDriverStatuses();
@@ -480,27 +518,49 @@ export default function DriversPage() {
   const canDelete = can(PERMISSIONS.DRIVERS_DELETE);
 
   const filteredDrivers = useMemo(
-    () => filterByGlobalSearch(drivers, searchQuery, (d) => {
-      const banking = getDriverBankingData(d);
-      return [
-        d.name,
-        d.last_name,
-        d.phone,
-        d.address,
-        d.car_type,
-        d.id,
-        statusLabel(d.status),
-        banking.balance,
-        banking.bankingStatus,
-        isDriverBroker(d, brokerDriverIds, brokerPhones) ? "وسيط" : "",
-      ];
-    }),
-    [drivers, searchQuery, statusLabel, brokerDriverIds, brokerPhones]
+    () => {
+      const bySearch = filterByGlobalSearch(drivers, searchQuery, (d) => {
+        const banking = getDriverBankingData(d);
+        return [
+          d.name,
+          d.last_name,
+          d.phone,
+          d.address,
+          d.car_type,
+          d.id,
+          statusLabel(d.status),
+          banking.balance,
+          banking.bankingStatus,
+          isDriverBroker(d, brokerDriverIds, brokerPhones) ? "وسيط" : "",
+        ];
+      });
+      return bySearch.filter((d) => {
+        const banking = getDriverBankingData(d);
+        if (filterStatus && statusLabel(d.status) !== filterStatus) return false;
+        if (filterBanking && banking.bankingStatus !== filterBanking) return false;
+        if (filterBroker === "وسيط" && !isDriverBroker(d, brokerDriverIds, brokerPhones)) return false;
+        if (filterBroker === "غير وسيط" && isDriverBroker(d, brokerDriverIds, brokerPhones)) return false;
+        return true;
+      });
+    },
+    [drivers, searchQuery, statusLabel, brokerDriverIds, brokerPhones, filterStatus, filterBanking, filterBroker]
+  );
+
+  const statusOptions = useMemo(
+    () => [...new Set(drivers.map((d) => statusLabel(d.status)).filter(Boolean))].sort(),
+    [drivers, statusLabel]
+  );
+
+  const hasActiveFilters = filterStatus || filterBanking || filterBroker;
+
+  const filteredDriversFinal = useMemo(
+    () => filterByDateRange(filteredDrivers, filterDateRange, (d) => d.created_at ?? d.createdAt),
+    [filteredDrivers, filterDateRange]
   );
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, filterStatus, filterBanking, filterBroker, filterDateRange]);
 
   const fetchDrivers = useCallback(() => {
     setLoading(true);
@@ -553,29 +613,29 @@ export default function DriversPage() {
     closeGlobalModal();
   };
 
-  const totalPages = Math.max(1, Math.ceil(filteredDrivers.length / pageSize));
-  const paginated = filteredDrivers.slice((page-1)*pageSize, page*pageSize);
+  const totalPages = Math.max(1, Math.ceil(filteredDriversFinal.length / pageSize));
+  const paginated = filteredDriversFinal.slice((page-1)*pageSize, page*pageSize);
 
-  const handleExport = () => {
-    if (!filteredDrivers.length) {
-      toast.error("لا توجد بيانات للتصدير");
-      return;
-    }
+  const handleExport = (keys) => {
+    if (!filteredDrivers.length) { toast.error("لا توجد بيانات للتصدير"); return; }
     try {
-      const rows = filteredDrivers.map((d) => {
+      const rows = filteredDriversFinal.map((d) => {
         const banking = getDriverBankingData(d);
-        return {
-          "الاسم": [d.name, d.last_name].filter(Boolean).join(" ") || "—",
-          "رقم الهاتف": d.phone || "—",
-          "المدينة": d.address || "—",
-          "نوع السيارة": d.car_type || "—",
-          "وسيط": isDriverBroker(d, brokerDriverIds, brokerPhones) ? "وسيط" : "—",
-          "حالة الحساب": statusLabel(d.status),
-          "الرصيد (ر.س)": banking.balance,
-          "الحالة البنكية": banking.bankingStatus,
-          "عدد الرحلات": d.trips_count ?? 0,
-          "اكتمال الملف (%)": d.profile_completion ?? 0,
+        const full = {
+          name: [d.name, d.last_name].filter(Boolean).join(" ") || "—",
+          phone: d.phone || "—",
+          address: d.address || "—",
+          car_type: d.car_type || "—",
+          is_broker: isDriverBroker(d, brokerDriverIds, brokerPhones) ? "وسيط" : "—",
+          status: statusLabel(d.status),
+          balance: banking.balance,
+          banking_status: banking.bankingStatus,
+          trips_count: d.trips_count ?? 0,
+          profile_completion: d.profile_completion ?? 0,
         };
+        const row = {};
+        for (const k of keys) row[DRIVERS_COL_LABEL[k] ?? k] = full[k] ?? "";
+        return row;
       });
       exportToExcel(rows, "قائمة_السائقين", "السائقين");
       toast.success("تم تصدير البيانات بنجاح");
@@ -647,11 +707,15 @@ export default function DriversPage() {
           </label>
           <button
             type="button"
-            onClick={handleExport}
-            disabled={loading || !filteredDrivers.length}
-            className="px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+            onClick={() => setExportOpen(true)}
+            disabled={loading || !filteredDriversFinal.length}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            تصدير
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            تصدير Excel
           </button>
         </div>
       </div>
@@ -662,7 +726,7 @@ export default function DriversPage() {
           <img src={bannerImage} alt="" className="h-full w-full object-contain object-bottom drop-shadow-md"/>
         </div>
         <div className="z-10 text-white text-right">
-          <h2 className="text-5xl font-extrabold">{filteredDrivers.length} <span className="text-2xl font-normal">سائق</span></h2>
+          <h2 className="text-5xl font-extrabold">{filteredDriversFinal.length} <span className="text-2xl font-normal">سائق</span></h2>
           <p className="text-sm opacity-80 mt-1">عدد السائقين المسجلين</p>
           <button onClick={()=>canCreate && setModalState({type:"add",driver:null})} disabled={!canCreate} className="mt-4 flex items-center gap-2 bg-white text-[#b88121] text-sm font-semibold px-5 py-2 rounded-full shadow hover:bg-amber-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
@@ -671,8 +735,79 @@ export default function DriversPage() {
         </div>
       </div>
 
+      {/* Filters */}
+      <div className="bg-white rounded-2xl shadow-sm overflow-hidden border border-gray-100">
+        <div className="px-5 py-3 flex flex-wrap items-end gap-3">
+          <DateRangeFilter value={filterDateRange} onChange={setFilterDateRange} />
+          {/* حالة الحساب */}
+          <div className="flex flex-col gap-1.5 min-w-[140px] flex-1">
+            <label className="text-xs text-gray-500 font-semibold">حالة الحساب</label>
+            <div className="relative">
+              <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}
+                className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                {statusOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {/* الحالة البنكية */}
+          <div className="flex flex-col gap-1.5 min-w-[130px] flex-1">
+            <label className="text-xs text-gray-500 font-semibold">الحالة البنكية</label>
+            <div className="relative">
+              <select value={filterBanking} onChange={(e) => setFilterBanking(e.target.value)}
+                className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                <option value="مؤهل">مؤهل</option>
+                <option value="غير مؤهل">غير مؤهل</option>
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {/* وسيط */}
+          <div className="flex flex-col gap-1.5 min-w-[120px]">
+            <label className="text-xs text-gray-500 font-semibold">النوع</label>
+            <div className="relative">
+              <select value={filterBroker} onChange={(e) => setFilterBroker(e.target.value)}
+                className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                <option value="وسيط">وسيط فقط</option>
+                <option value="غير وسيط">غير وسيط</option>
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {hasActiveFilters && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs text-transparent select-none">.</label>
+              <button type="button" onClick={() => { setFilterStatus(""); setFilterBanking(""); setFilterBroker(""); }}
+                className="h-9 px-4 rounded-xl border border-red-200 text-red-500 text-xs font-bold hover:bg-red-50 transition-colors whitespace-nowrap">
+                مسح
+              </button>
+            </div>
+          )}
+        </div>
+        {hasActiveFilters && (
+          <div className="flex flex-wrap gap-2 px-5 pb-3">
+            {filterStatus && <span className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-[#9C6402] text-xs font-semibold rounded-full px-3 py-1">حالة: {filterStatus}<button type="button" onClick={() => setFilterStatus("")} className="hover:text-red-500 font-bold">×</button></span>}
+            {filterBanking && <span className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-[#9C6402] text-xs font-semibold rounded-full px-3 py-1">بنكي: {filterBanking}<button type="button" onClick={() => setFilterBanking("")} className="hover:text-red-500 font-bold">×</button></span>}
+            {filterBroker && <span className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-[#9C6402] text-xs font-semibold rounded-full px-3 py-1">{filterBroker}<button type="button" onClick={() => setFilterBroker("")} className="hover:text-red-500 font-bold">×</button></span>}
+          </div>
+        )}
+      </div>
+
       {/* Table */}
       <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-5 py-3 border-b border-gray-100 flex items-center justify-between">
+          <span className="text-xs text-gray-500 bg-gray-50 border border-gray-100 rounded-full px-3 py-1">{filteredDriversFinal.length} سائق</span>
+          <ColVisibilityToggle columns={DRIVERS_COLUMNS} hidden={hiddenCols} onToggle={toggleCol} />
+        </div>
         {loading ? <Spinner/> : error ? (
           <p className="text-center text-red-500 text-sm py-10">{error}</p>
         ) : paginated.length === 0 ? (
@@ -682,38 +817,28 @@ export default function DriversPage() {
             <table className="w-full text-sm text-right">
               <thead>
                 <tr className="bg-[#f9f6f0] border-b border-gray-100">
-                  {["الاسم","رقم الهاتف","المدينة","نوع السيارة","وسيط","حالة الحساب","الرصيد","الحالة البنكية","عدد الرحلات","اكتمال الملف","إجراءات"].map(h=>(
-                    <th key={h} className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">{h}</th>
+                  {DRIVERS_COLUMNS.filter((c) => !hiddenCols.has(c.key)).map((c) => (
+                    <th key={c.key} className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">{c.label}</th>
                   ))}
+                  <th className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {paginated.map(driver=>{
                   const banking = getDriverBankingData(driver);
+                  const vis = new Set(DRIVERS_COLUMNS.filter((c) => !hiddenCols.has(c.key)).map((c) => c.key));
                   return (
                   <tr key={driver.id} className="border-b border-gray-50 hover:bg-gray-50/60 transition-colors">
-                    <td className="px-4 py-3.5 font-medium text-gray-800">{[driver.name, driver.last_name].filter(Boolean).join(" ")}</td>
-                    <td className="px-4 py-3.5 text-gray-600" dir="ltr">{driver.phone}</td>
-                    <td className="px-4 py-3.5 text-gray-600">{driver.address||"—"}</td>
-                    <td className="px-4 py-3.5 text-gray-600">{driver.car_type||"—"}</td>
-                    <td className="px-4 py-3.5">
-                      {isDriverBroker(driver, brokerDriverIds, brokerPhones) ? (
-                        <span className="text-xs px-2.5 py-1 rounded-lg font-medium bg-amber-50 text-[#b88121]">وسيط</span>
-                      ) : (
-                        <span className="text-gray-400">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5"><span className={`text-xs px-2.5 py-1 rounded-lg font-medium ${statusColor(driver.status)}`}>{statusLabel(driver.status)}</span></td>
-                    <td className={`px-4 py-3.5 font-semibold whitespace-nowrap ${banking.isDebtor ? "text-red-600" : "text-green-600"}`}>
-                      {banking.balance.toLocaleString("ar-SA")} ر.س
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className={`text-xs px-2.5 py-1 rounded-lg font-semibold ${banking.isDebtor ? "bg-red-50 text-red-600" : "bg-green-50 text-green-600"}`}>
-                        {banking.bankingStatus}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 text-gray-700 font-medium">{driver.trips_count||0}</td>
-                    <td className="px-4 py-3.5"><ProgressBar value={driver.profile_completion||0}/></td>
+                    {vis.has("name") && <td className="px-4 py-3.5 font-medium text-gray-800">{[driver.name, driver.last_name].filter(Boolean).join(" ")}</td>}
+                    {vis.has("phone") && <td className="px-4 py-3.5 text-gray-600" dir="ltr">{driver.phone}</td>}
+                    {vis.has("address") && <td className="px-4 py-3.5 text-gray-600">{driver.address||"—"}</td>}
+                    {vis.has("car_type") && <td className="px-4 py-3.5 text-gray-600">{driver.car_type||"—"}</td>}
+                    {vis.has("is_broker") && <td className="px-4 py-3.5">{isDriverBroker(driver, brokerDriverIds, brokerPhones) ? <span className="text-xs px-2.5 py-1 rounded-lg font-medium bg-amber-50 text-[#b88121]">وسيط</span> : <span className="text-gray-400">—</span>}</td>}
+                    {vis.has("status") && <td className="px-4 py-3.5"><span className={`text-xs px-2.5 py-1 rounded-lg font-medium ${statusColor(driver.status)}`}>{statusLabel(driver.status)}</span></td>}
+                    {vis.has("balance") && <td className={`px-4 py-3.5 font-semibold whitespace-nowrap ${banking.isDebtor ? "text-red-600" : "text-green-600"}`}>{banking.balance.toLocaleString("ar-SA")} ر.س</td>}
+                    {vis.has("banking_status") && <td className="px-4 py-3.5"><span className={`text-xs px-2.5 py-1 rounded-lg font-semibold ${banking.isDebtor ? "bg-red-50 text-red-600" : "bg-green-50 text-green-600"}`}>{banking.bankingStatus}</span></td>}
+                    {vis.has("trips_count") && <td className="px-4 py-3.5 text-gray-700 font-medium">{driver.trips_count||0}</td>}
+                    {vis.has("profile_completion") && <td className="px-4 py-3.5"><ProgressBar value={driver.profile_completion||0}/></td>}
                     <td className="px-4 py-3.5">
                       <ActionIcons
                         canView={canView}
@@ -733,9 +858,9 @@ export default function DriversPage() {
         )}
 
         {/* Results count */}
-        {!loading && !error && filteredDrivers.length > 0 && (
+        {!loading && !error && filteredDriversFinal.length > 0 && (
           <div className="px-4 pt-3 text-center text-xs text-gray-500">
-            عرض {paginated.length} من إجمالي {filteredDrivers.length} سائق
+            عرض {paginated.length} من إجمالي {filteredDriversFinal.length} سائق
           </div>
         )}
 
@@ -757,6 +882,13 @@ export default function DriversPage() {
 
       <DriverFormModal isOpen={modalState.type==="add"||modalState.type==="edit"} onClose={closeGlobalModal} driverData={modalState.driver} onSaved={fetchDrivers} onToast={(t,m)=>toast[t](m)}/>
       <DeleteConfirmModal isOpen={modalState.type==="delete"} onClose={closeGlobalModal} onConfirm={executeDelete} driverName={modalState.driver?.name} loading={deleteLoading}/>
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={EXPORT_COLUMNS}
+        onExport={handleExport}
+        title="تصدير قائمة السائقين"
+      />
     </div>
   );
 }

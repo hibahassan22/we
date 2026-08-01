@@ -21,8 +21,108 @@ import {
 import { statusButtonClass, isSameDriverStatus, resolveDriverStatusId } from "../../lib/driverStatuses";
 import { usePermissions } from "../../hooks/usePermissions.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
+import { exportToExcel } from "../../lib/exportExcel.js";
+import ExportColumnsModal from "../ExportColumnsModal.jsx";
+import ColVisibilityToggle from "../ui/ColVisibilityToggle";
 
 const BASE = "https://drivo1.elmoroj.com/api";
+
+/* ─── DateRangeFilter — مكوّن مشترك لفلتر نطاق التاريخ ─── */
+function DateRangeFilter({ dateFrom, dateTo, onDateFromChange, onDateToChange, onClear }) {
+  const hasFilter = dateFrom || dateTo;
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-col gap-1">
+        <label className="text-[11px] text-gray-400">من</label>
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(e) => onDateFromChange(e.target.value)}
+          className="h-8 border border-gray-200 rounded-lg px-2 text-xs text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#c9a84c]/30 bg-white cursor-pointer"
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[11px] text-gray-400">إلى</label>
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(e) => onDateToChange(e.target.value)}
+          min={dateFrom || undefined}
+          className="h-8 border border-gray-200 rounded-lg px-2 text-xs text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#c9a84c]/30 bg-white cursor-pointer"
+        />
+      </div>
+      {hasFilter && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="h-8 px-2.5 rounded-lg border border-red-200 text-red-400 text-[11px] font-bold hover:bg-red-50 transition-colors self-end"
+        >
+          مسح
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ─── تعريف أعمدة التصدير لكل تاب ─── */
+
+const DRIVER_TRIPS_COLS = [
+  { key: "tripId",       label: "رقم الرحلة" },
+  { key: "status",       label: "الحالة" },
+  { key: "subType",      label: "نوع الاشتراك" },
+  { key: "from",         label: "من" },
+  { key: "to",           label: "إلى" },
+  { key: "region",       label: "المنطقة" },
+  { key: "dateFrom",     label: "تاريخ البدء" },
+  { key: "dateTo",       label: "تاريخ الانتهاء" },
+  { key: "customerName", label: "العميل" },
+  { key: "customerPhone",label: "هاتف العميل" },
+  { key: "salesName",    label: "الموظف" },
+  { key: "total",        label: "السعر الإجمالي (ر.س)" },
+  { key: "commission",   label: "العمولة (ر.س)" },
+  { key: "remaining",    label: "المتبقي (ر.س)" },
+];
+
+const DRIVER_FINANCIALS_COLS = [
+  { key: "tripId",     label: "رقم الرحلة" },
+  { key: "date",       label: "التاريخ" },
+  { key: "status",     label: "الحالة" },
+  { key: "total",      label: "سعر الرحلة (ر.س)" },
+  { key: "paid",       label: "المدفوع (ر.س)" },
+  { key: "payments",   label: "عدد الدفعات" },
+  { key: "remaining",  label: "المتبقي (ر.س)" },
+  { key: "commission", label: "عمولتنا (ر.س)" },
+];
+
+const DRIVER_FIN_CHANGES_COLS = [
+  { key: "action",     label: "نوع التغيير" },
+  { key: "detail",     label: "التفاصيل" },
+  { key: "date",       label: "التاريخ" },
+  { key: "tripId",     label: "رقم الرحلة" },
+  { key: "approvedBy", label: "اعتمدها" },
+];
+
+const DRIVER_ACTIVITY_COLS = [
+  { key: "action",      label: "نوع التغيير" },
+  { key: "title",       label: "العنوان" },
+  { key: "description", label: "الوصف" },
+  { key: "date",        label: "التاريخ" },
+  { key: "tripId",      label: "رقم الرحلة" },
+  { key: "byName",      label: "بواسطة" },
+];
+
+const DRIVER_VIOLATIONS_COLS = [
+  { key: "type",    label: "النوع" },
+  { key: "message", label: "الرسالة" },
+  { key: "date",    label: "التاريخ" },
+  { key: "sales",   label: "بواسطة" },
+];
+
+function mkRow(full, keys, labelMap) {
+  const row = {};
+  for (const k of keys) row[labelMap[k] ?? k] = full[k] ?? "";
+  return row;
+}
 
 const fmtMoney = (v) => {
   const n = Number(v);
@@ -121,6 +221,8 @@ const TRIP_STATUS = {
   in_progress: { label: "قيد التنفيذ", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
   progress: { label: "قيد التنفيذ", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
   cancelled: { label: "ملغاة", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
+  كنسل: { label: "كنسل", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "cancel" },
+  cancel: { label: "كنسل", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "cancel" },
   pending: { label: "معلقة", cls: "bg-gray-400 text-white", cardCls: "text-gray-600", key: "pending" },
   offered: { label: "معروضة", cls: "bg-amber-600 text-white", cardCls: "text-amber-600", key: "offered" },
   تم: { label: "مكتملة", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
@@ -134,6 +236,7 @@ const TRIP_STATUS = {
 const STATUS_SUMMARY_ORDER = [
   { key: "completed", label: "مكتملة", cardCls: "text-green-600" },
   { key: "cancelled", label: "ملغاة", cardCls: "text-red-600" },
+  { key: "cancel", label: "كنسل", cardCls: "text-rose-700" },
   { key: "in_progress", label: "قيد التنفيذ", cardCls: "text-blue-600" },
   { key: "pending", label: "معلقة", cardCls: "text-gray-600" },
   { key: "offered", label: "معروضة", cardCls: "text-amber-600" },
@@ -143,6 +246,7 @@ function normalizeTripStatusKey(raw) {
   const s = String(raw ?? "").toLowerCase().trim();
   if (!s) return "unknown";
   if (s === "تم" || s === "completed" || s === "done" || s === "finished" || s === "complete" || s === "مكتملة") return "completed";
+  if (s === "كنسل" || s === "cancel" || s === "knsl") return "cancel";
   if (s === "cancelled" || s === "canceled" || s.includes("cancel") || s.includes("الغاء") || s.includes("إلغاء") || s === "ملغاة" || s === "ملغي" || s === "ملغية") return "cancelled";
   if (s === "in_progress" || s === "progress" || s === "جارية" || s === "قيد التنفيذ") return "in_progress";
   if (s === "offered" || s === "معروضة") return "offered";
@@ -161,10 +265,17 @@ const tripStatusInfo = (s) => {
   return TRIP_STATUS[s] || { label: s || "أخرى", cls: "bg-gray-200 text-gray-600", key: "other" };
 };
 
+const DRIVER_TRIPS_LABEL = Object.fromEntries(DRIVER_TRIPS_COLS.map((c) => [c.key, c.label]));
+const DRIVER_FINANCIALS_LABEL = Object.fromEntries(DRIVER_FINANCIALS_COLS.map((c) => [c.key, c.label]));
+const DRIVER_FIN_CHANGES_LABEL = Object.fromEntries(DRIVER_FIN_CHANGES_COLS.map((c) => [c.key, c.label]));
+const DRIVER_ACTIVITY_LABEL = Object.fromEntries(DRIVER_ACTIVITY_COLS.map((c) => [c.key, c.label]));
+const DRIVER_VIOLATIONS_LABEL = Object.fromEntries(DRIVER_VIOLATIONS_COLS.map((c) => [c.key, c.label]));
+
 function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
+  const [exportOpen, setExportOpen] = useState(false);
   const [paymentModal, setPaymentModal] = useState({ open: false, tripId: null, tripTotalPrice: "" });
   const [detailModal, setDetailModal] = useState({ open: false, tripId: null });
   const [editModal, setEditModal] = useState({ open: false, trip: null });
@@ -212,8 +323,50 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
   const pageNumbers = getPageNumbers(page, totalPages);
   const totalTrips = tripsCount ?? trips.length ?? 0;
 
+  const handleExportTrips = (keys) => {
+    const rows = trips.map((trip) => {
+      const tripId = trip.id ?? trip.trip_id;
+      const st = tripStatusInfo(trip.trip_status ?? trip.status);
+      const total = Number(trip.total_price ?? trip.price ?? 0);
+      const paid = Number(trip.amount_paid ?? 0);
+      const remaining = Number(trip.remaining_amount ?? 0) || Math.max(0, total - paid);
+      const commission = Number(trip.our_commission ?? trip.commission_amount ?? 0);
+      const full = {
+        tripId: String(tripId ?? ""),
+        status: st.label,
+        subType: trip.subscription_type ?? trip.trip_type ?? "اشتراك",
+        from: trip.from ?? "—",
+        to: trip.to ?? "—",
+        region: trip.region ?? trip.city ?? "—",
+        dateFrom: trip.start_date ?? trip.date_from ?? trip.trip_date ?? "—",
+        dateTo: trip.end_date ?? trip.date_to ?? "—",
+        customerName: trip.customer?.name ?? trip.customer_name ?? trip.client_name ?? "—",
+        customerPhone: trip.customer?.phone ?? trip.customer_phone ?? "—",
+        salesName: trip.sales?.[0]?.name ?? trip.sales_name ?? "—",
+        total,
+        commission,
+        remaining,
+      };
+      return mkRow(full, keys, DRIVER_TRIPS_LABEL);
+    });
+    exportToExcel(rows, `رحلات_السائق_${driverId}`);
+  };
+
   return (
     <div className="space-y-4" dir="rtl">
+      <div className="flex justify-end mb-1">
+        <button
+          type="button"
+          onClick={() => setExportOpen(true)}
+          disabled={loading || trips.length === 0}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4a4746] hover:bg-[#383534] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          تصدير
+        </button>
+      </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="border border-gray-100 rounded-xl p-4 bg-white shadow-sm text-right">
           <p className="text-xl font-bold text-[#c9a84c]">{totalTrips}</p>
@@ -409,6 +562,14 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
           loadTrips();
         }}
       />
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={DRIVER_TRIPS_COLS}
+        onExport={handleExportTrips}
+        title="تصدير سجل الرحلات"
+      />
     </div>
   );
 }
@@ -522,6 +683,7 @@ function DriverFinancialChangesTab({ driverId, driverPhone, refreshKey = 0 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tripFilter, setTripFilter] = useState("الكل");
+  const [exportOpen, setExportOpen] = useState(false);
 
   useEffect(() => {
     if (!driverId) return undefined;
@@ -604,7 +766,20 @@ function DriverFinancialChangesTab({ driverId, driverPhone, refreshKey = 0 }) {
             ))}
           </select>
         </div>
-        <p className="text-xs text-gray-400">{filtered.length} تغيير مالي</p>
+        <div className="flex items-center gap-2">
+          <p className="text-xs text-gray-400">{filtered.length} تغيير مالي</p>
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            disabled={filtered.length === 0}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#4a4746] hover:bg-[#383534] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            تصدير
+          </button>
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -635,6 +810,23 @@ function DriverFinancialChangesTab({ driverId, driverPhone, refreshKey = 0 }) {
           </div>
         </div>
       )}
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={DRIVER_FIN_CHANGES_COLS}
+        onExport={(keys) => {
+          const rows = filtered.map((c) => mkRow({
+            action: c.action,
+            detail: c.detail,
+            date: fmtDate(c.date),
+            tripId: c.tripId != null ? `#${c.tripId}` : "—",
+            approvedBy: c.approvedBy || "—",
+          }, keys, DRIVER_FIN_CHANGES_LABEL));
+          exportToExcel(rows, `سجل_التغيرات_المالية_${driverId}`);
+        }}
+        title="تصدير سجل التغيرات المالية"
+      />
     </div>
   );
 }
@@ -678,6 +870,7 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionFilter, setActionFilter] = useState("الكل");
+  const [exportOpen, setExportOpen] = useState(false);
 
   useEffect(() => {
     if (!driverId) return undefined;
@@ -745,7 +938,20 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
             ))}
           </select>
         </div>
-        <p className="text-xs text-gray-400">{filtered.length} تغيير</p>
+        <div className="flex items-center gap-2">
+          <p className="text-xs text-gray-400">{filtered.length} تغيير</p>
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            disabled={filtered.length === 0}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#4a4746] hover:bg-[#383534] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            تصدير
+          </button>
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -792,6 +998,29 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
           </div>
         </div>
       )}
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={DRIVER_ACTIVITY_COLS}
+        onExport={(keys) => {
+          const rows = filtered.map((log) => {
+            const info = activityActionInfo(log.action_type);
+            const { date, time } = formatActivityDateTime(log.created_at);
+            const byName = log.sales_user?.name ?? log.admin?.name ?? log.performed_by_name ?? log.user_name ?? "—";
+            return mkRow({
+              action: info.label,
+              title: log.title || info.label,
+              description: log.description || "—",
+              date: `${date}${time ? ` • ${time}` : ""}`,
+              tripId: log.trip_id != null ? `#${log.trip_id}` : "—",
+              byName,
+            }, keys, DRIVER_ACTIVITY_LABEL);
+          });
+          exportToExcel(rows, `سجل_التغيرات_${driverId}`);
+        }}
+        title="تصدير سجل التغيرات"
+      />
     </div>
   );
 }
@@ -800,6 +1029,11 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState(new Set());
+  const [filterDateFrom, setFilterDateFrom] = useState("");
+  const [filterDateTo, setFilterDateTo] = useState("");
+  const toggleCol = (key) => setHiddenCols((prev) => { const next = new Set(prev); next.has(key) ? next.delete(key) : next.add(key); return next; });
   const PER_PAGE = 8;
 
   useEffect(() => {
@@ -811,7 +1045,18 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
       .catch(() => setLoading(false));
   }, [driverId, refreshKey]);
 
-  const totals = trips.reduce(
+  const filteredTrips = useMemo(() => {
+    return trips.filter((t) => {
+      const raw = t.start_date ?? t.date_from ?? t.trip_date;
+      if (!raw) return true;
+      const d = new Date(raw);
+      if (filterDateFrom && d < new Date(filterDateFrom)) return false;
+      if (filterDateTo && d > new Date(filterDateTo + "T23:59:59")) return false;
+      return true;
+    });
+  }, [trips, filterDateFrom, filterDateTo]);
+
+  const totals = filteredTrips.reduce(
     (acc, t) => {
       const f = tripFinancials(t);
       acc.total += f.total;
@@ -823,8 +1068,8 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
     { total: 0, paid: 0, remaining: 0, commission: 0 }
   );
 
-  const totalPages = Math.max(1, Math.ceil(trips.length / PER_PAGE));
-  const paged = trips.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+  const totalPages = Math.max(1, Math.ceil(filteredTrips.length / PER_PAGE));
+  const paged = filteredTrips.slice((page - 1) * PER_PAGE, page * PER_PAGE);
   const pageNumbers = getPageNumbers(page, totalPages);
 
   const summaryCards = [
@@ -844,6 +1089,29 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
 
   return (
     <div className="space-y-4" dir="rtl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <DateRangeFilter
+          dateFrom={filterDateFrom}
+          dateTo={filterDateTo}
+          onDateFromChange={(v) => { setFilterDateFrom(v); setPage(1); }}
+          onDateToChange={(v) => { setFilterDateTo(v); setPage(1); }}
+          onClear={() => { setFilterDateFrom(""); setFilterDateTo(""); setPage(1); }}
+        />
+        <div className="flex items-center gap-2">
+          <ColVisibilityToggle columns={DRIVER_FINANCIALS_COLS} hidden={hiddenCols} onToggle={toggleCol} />
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            disabled={filteredTrips.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4a4746] hover:bg-[#383534] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            تصدير
+          </button>
+        </div>
+      </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {summaryCards.map((c) => (
           <div key={c.label} className="border border-gray-100 rounded-xl p-4 bg-white shadow-sm text-right">
@@ -853,16 +1121,18 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
         ))}
       </div>
 
-      {trips.length === 0 ? (
-        <p className="text-center text-sm text-gray-400 py-8">لا توجد رحلات لعرض تفاصيلها المالية</p>
+      {filteredTrips.length === 0 ? (
+        <p className="text-center text-sm text-gray-400 py-8">
+          {trips.length === 0 ? "لا توجد رحلات لعرض تفاصيلها المالية" : "لا توجد رحلات في النطاق الزمني المحدد"}
+        </p>
       ) : (
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
               <thead>
                 <tr className="bg-[#f9f6f0] border-b border-gray-100">
-                  {["الرحلة", "التاريخ", "الحالة", "سعر الرحلة", "المدفوع", "عدد الدفعات", "المتبقي", "عمولتنا"].map((h) => (
-                    <th key={h} className="px-4 py-3 text-xs font-semibold text-gray-500 whitespace-nowrap">{h}</th>
+                  {DRIVER_FINANCIALS_COLS.filter((c) => !hiddenCols.has(c.key)).map((c) => (
+                    <th key={c.key} className="px-4 py-3 text-xs font-semibold text-gray-500 whitespace-nowrap">{c.label}</th>
                   ))}
                 </tr>
               </thead>
@@ -872,28 +1142,39 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
                   const st = tripStatusInfo(trip.trip_status ?? trip.status);
                   const f = tripFinancials(trip);
                   const dateFrom = trip.start_date ?? trip.date_from ?? trip.trip_date;
+                  const vis = new Set(DRIVER_FINANCIALS_COLS.filter((c) => !hiddenCols.has(c.key)).map((c) => c.key));
                   return (
                     <tr key={tripId} className="border-b border-gray-50 hover:bg-gray-50/60 transition-colors">
-                      <td className="px-4 py-3 font-bold text-gray-800 whitespace-nowrap">#{tripId}</td>
-                      <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{fmtTripDate(dateFrom)}</td>
-                      <td className="px-4 py-3"><span className={`${st.cls} text-xs px-2.5 py-0.5 rounded-full font-medium`}>{st.label}</span></td>
-                      <td className="px-4 py-3 font-semibold text-gray-800 whitespace-nowrap">{fmtMoney(f.total)} ر.س</td>
-                      <td className="px-4 py-3 font-semibold text-green-600 whitespace-nowrap">{fmtMoney(f.paid)} ر.س</td>
-                      <td className="px-4 py-3 text-gray-600 text-center">{f.paymentsCount}</td>
-                      <td className={`px-4 py-3 font-semibold whitespace-nowrap ${f.remaining > 0 ? "text-red-600" : "text-gray-500"}`}>{fmtMoney(f.remaining)} ر.س</td>
-                      <td className="px-4 py-3 font-semibold text-[#bd8b2a] whitespace-nowrap">{fmtMoney(f.commission)} ر.س</td>
+                      {vis.has("tripId") && <td className="px-4 py-3 font-bold text-gray-800 whitespace-nowrap">#{tripId}</td>}
+                      {vis.has("date") && <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{fmtTripDate(dateFrom)}</td>}
+                      {vis.has("status") && <td className="px-4 py-3"><span className={`${st.cls} text-xs px-2.5 py-0.5 rounded-full font-medium`}>{st.label}</span></td>}
+                      {vis.has("total") && <td className="px-4 py-3 font-semibold text-gray-800 whitespace-nowrap">{fmtMoney(f.total)} ر.س</td>}
+                      {vis.has("paid") && <td className="px-4 py-3 font-semibold text-green-600 whitespace-nowrap">{fmtMoney(f.paid)} ر.س</td>}
+                      {vis.has("payments") && <td className="px-4 py-3 text-gray-600 text-center">{f.paymentsCount}</td>}
+                      {vis.has("remaining") && <td className={`px-4 py-3 font-semibold whitespace-nowrap ${f.remaining > 0 ? "text-red-600" : "text-gray-500"}`}>{fmtMoney(f.remaining)} ر.س</td>}
+                      {vis.has("commission") && <td className="px-4 py-3 font-semibold text-[#bd8b2a] whitespace-nowrap">{fmtMoney(f.commission)} ر.س</td>}
                     </tr>
                   );
                 })}
               </tbody>
               <tfoot>
                 <tr className="bg-[#f9f6f0] border-t border-gray-200 font-bold text-gray-800">
-                  <td className="px-4 py-3 whitespace-nowrap" colSpan={3}>الإجمالي</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{fmtMoney(totals.total)} ر.س</td>
-                  <td className="px-4 py-3 text-green-600 whitespace-nowrap">{fmtMoney(totals.paid)} ر.س</td>
-                  <td className="px-4 py-3" />
-                  <td className="px-4 py-3 text-red-600 whitespace-nowrap">{fmtMoney(totals.remaining)} ر.س</td>
-                  <td className="px-4 py-3 text-[#bd8b2a] whitespace-nowrap">{fmtMoney(totals.commission)} ر.س</td>
+                  {(() => {
+                    const visCols = DRIVER_FINANCIALS_COLS.filter((c) => !hiddenCols.has(c.key));
+                    const headerCols = ["tripId", "date", "status"].filter((k) => !hiddenCols.has(k));
+                    return visCols.map((c, i) => {
+                      if (headerCols.includes(c.key)) {
+                        if (i === 0) return <td key={c.key} className="px-4 py-3 whitespace-nowrap" colSpan={headerCols.length}>الإجمالي</td>;
+                        return null;
+                      }
+                      if (c.key === "total") return <td key="total" className="px-4 py-3 whitespace-nowrap">{fmtMoney(totals.total)} ر.س</td>;
+                      if (c.key === "paid") return <td key="paid" className="px-4 py-3 text-green-600 whitespace-nowrap">{fmtMoney(totals.paid)} ر.س</td>;
+                      if (c.key === "payments") return <td key="payments" className="px-4 py-3" />;
+                      if (c.key === "remaining") return <td key="remaining" className="px-4 py-3 text-red-600 whitespace-nowrap">{fmtMoney(totals.remaining)} ر.س</td>;
+                      if (c.key === "commission") return <td key="commission" className="px-4 py-3 text-[#bd8b2a] whitespace-nowrap">{fmtMoney(totals.commission)} ر.س</td>;
+                      return null;
+                    });
+                  })()}
                 </tr>
               </tfoot>
             </table>
@@ -914,6 +1195,32 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
           )}
         </div>
       )}
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={DRIVER_FINANCIALS_COLS}
+        onExport={(keys) => {
+          const rows = trips.map((trip) => {
+            const tripId = trip.id ?? trip.trip_id;
+            const st = tripStatusInfo(trip.trip_status ?? trip.status);
+            const f = tripFinancials(trip);
+            const dateFrom = trip.start_date ?? trip.date_from ?? trip.trip_date;
+            return mkRow({
+              tripId: String(tripId ?? ""),
+              date: fmtTripDate(dateFrom),
+              status: st.label,
+              total: f.total,
+              paid: f.paid,
+              payments: f.paymentsCount,
+              remaining: f.remaining,
+              commission: f.commission,
+            }, keys, DRIVER_FINANCIALS_LABEL);
+          });
+          exportToExcel(rows, `التفاصيل_المالية_${driverId}`);
+        }}
+        title="تصدير التفاصيل المالية"
+      />
     </div>
   );
 }
@@ -992,6 +1299,7 @@ function ViolationRecordCard({ record, index, showRating = false }) {
 function DriverViolationsTab({ driverId, refreshKey }) {
   const { records, loading, error } = useDriverViolationsData(driverId, refreshKey);
   const violations = records.filter(isViolationRecord);
+  const [exportOpen, setExportOpen] = useState(false);
 
   if (loading) return <div className="flex justify-center py-10"><div className="w-8 h-8 border-4 border-[#c9a84c] border-t-transparent rounded-full animate-spin" /></div>;
   if (error) return <p className="text-center text-sm text-gray-400 py-8">{error}</p>;
@@ -999,9 +1307,38 @@ function DriverViolationsTab({ driverId, refreshKey }) {
 
   return (
     <div className="space-y-3">
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={() => setExportOpen(true)}
+          disabled={violations.length === 0}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4a4746] hover:bg-[#383534] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          تصدير
+        </button>
+      </div>
       {violations.map((record, index) => (
         <ViolationRecordCard key={record.id || index} record={record} index={index} />
       ))}
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={DRIVER_VIOLATIONS_COLS}
+        onExport={(keys) => {
+          const rows = violations.map((record) => mkRow({
+            type: normalizeViolationType(record.type ?? record.violation_type ?? "تنبيه"),
+            message: record.message ?? record.description ?? record.reason ?? "—",
+            date: fmtDate(getViolationDate(record)),
+            sales: getViolationSalesName(record) || "—",
+          }, keys, DRIVER_VIOLATIONS_LABEL));
+          exportToExcel(rows, `مخالفات_السائق_${driverId}`);
+        }}
+        title="تصدير المخالفات والتنبيهات"
+      />
     </div>
   );
 }

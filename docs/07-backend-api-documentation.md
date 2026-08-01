@@ -61,21 +61,21 @@ Also accepted wrapped as `{ "value": [...] }` or `{ "data": [...] }`.
 
 ---
 
-### POST `/api/trips/{tripId}/add-payment`
-Adds a payment record to a trip.
+### POST `/api/trips/{tripId}/add-paymenttest`
+Creates a payment request for a trip (`multipart/form-data`).
 
-**Request:** `multipart/form-data`
-| Field | Type | Required |
-|---|---|---|
-| `amount_paid` | number | Yes |
-| `transfer_method` | string | No |
-| `account_number` | string | No |
-| `recipient_account` | string | No |
-| `commission_transfer_date` | date | No |
-| `payment_note` | string | No |
-| `transfer_image` | file (image) | No |
+| Field | Notes |
+|---|---|
+| `paid_amount` | Required |
+| `receiver_type` | `company`, `wallet`, `other` |
+| `transfer_method` | `bank_transfer`, `cash`, `payment_gateway` (when `receiver_type=company`) |
+| `payment_date`, `sender_name` | |
+| Bank: `from_account`, `to_account`, `bank_id`, `receiver_account_number` | |
+| Cash: `receiver_name` | |
+| `transfer_image` | Optional file |
+| `next_payment_date`, `next_payment_amount`, `is_settlement` (`0`/`1`), `notes` | |
 
-**Response:** JSON with success message or error.
+**Response:** `{ "status": true, "message": "Payment request created successfully." }`
 
 ---
 

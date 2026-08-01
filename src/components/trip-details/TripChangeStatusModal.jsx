@@ -15,6 +15,7 @@ const STATUS_ICONS = {
   "قيد التنفيذ": { icon: Clock, color: "text-blue-600" },
   تم: { icon: CheckCircle2, color: "text-emerald-500" },
   ملغية: { icon: XCircle, color: "text-red-500" },
+  كنسل: { icon: Ban, color: "text-rose-600" },
   معلقة: { icon: PauseCircle, color: "text-amber-600" },
   موقوفة: { icon: Ban, color: "text-gray-500" },
   معروضة: { icon: Tag, color: "text-purple-500" },
@@ -25,6 +26,7 @@ const OFFERED_STATUS_ICONS = {
   offered: STATUS_ICONS.معروضة,
   completed: STATUS_ICONS.تم,
   cancelled: STATUS_ICONS.ملغية,
+  cancel: STATUS_ICONS.كنسل,
 };
 
 /**

@@ -28,6 +28,18 @@ import {
   getAllAccountMeta,
   groupUsersByAccount,
 } from "../services/accountRegistryService.js";
+import {
+  loadPlatformAccountsWithMembers,
+  createPlatformAccount,
+  updatePlatformAccount,
+  deletePlatformAccount,
+  addAccountUser,
+  deleteAccountUser,
+  validateMemberCanJoinAccount,
+  isMemberAccountConflictError,
+  MEMBER_IN_OTHER_ACCOUNT_MESSAGE,
+} from "../services/platformAccountsService.js";
+import { buildBlockedMemberSaleIds } from "../lib/accountMemberRules.js";
 import { fetchRoles } from "../services/roleService.js";
 import { buildRoleOptions, getDefaultRoleId, resolveApiRoleId } from "../lib/roleUtils.js";
 import { validateUserPhone, validatePhoneTenDigitsFiveStart, normalizeSaudiPhoneForInputFiveStart } from "../lib/phoneValidation.js";
@@ -62,6 +74,7 @@ function UsersPageContent() {
   const canView = can(PERMISSIONS.USERS_READ);
 
   const [salesUsers, setSalesUsers] = useState([]);
+  const [platformAccounts, setPlatformAccounts] = useState([]);
   const [accountMeta, setAccountMeta] = useState({});
   const [apiRoles, setApiRoles] = useState([]);
   const [rolesLoading, setRolesLoading] = useState(true);
@@ -75,7 +88,7 @@ function UsersPageContent() {
 
   const [showCreate, setShowCreate] = useState(true);
   const [createStep, setCreateStep] = useState("account"); // "account" | "user"
-  const [accountDraft, setAccountDraft] = useState({ accountName: "", accountNumber: "" });
+  const [accountDraft, setAccountDraft] = useState({ accountName: "", accountNumber: "", apiAccountId: null });
   const [createUserFormKey, setCreateUserFormKey] = useState(0);
   const [editUser, setEditUser] = useState(null);
   const [viewAccount, setViewAccount] = useState(null);
@@ -89,9 +102,12 @@ function UsersPageContent() {
       syncAccountMetaFromSales(list);
       setAccountMeta(getAllAccountMeta());
       setSalesUsers(list);
+      const accounts = await loadPlatformAccountsWithMembers(list);
+      setPlatformAccounts(accounts);
     } catch (err) {
       toast.error(err.message || "فشل تحميل الأكونتات");
       setSalesUsers([]);
+      setPlatformAccounts([]);
     } finally {
       setLoading(false);
     }
@@ -109,17 +125,31 @@ function UsersPageContent() {
   const roleOptions = useMemo(() => buildRoleOptions(apiRoles, { apiOnly: true }), [apiRoles]);
 
   const users = useMemo(() => {
-    const base = filterSalesUsers(
-      salesUsers.map((sale) => salesRecordToUser(sale)),
-      { search: "", role: filterRole, status: filterStatus },
-    );
-    const enriched = base.map((u) => enrichUserWithAccount(u, accountMeta[String(u.uid ?? u.id)]));
-    const grouped = groupUsersByAccount(enriched);
+    const baseAccounts = platformAccounts.length
+      ? platformAccounts
+      : (() => {
+        const base = filterSalesUsers(
+          salesUsers.map((sale) => salesRecordToUser(sale)),
+          { search: "", role: filterRole, status: filterStatus },
+        );
+        const enriched = base.map((u) => enrichUserWithAccount(u, accountMeta[String(u.uid ?? u.id)]));
+        return groupUsersByAccount(enriched);
+      })();
+
+    const withMemberFilters = baseAccounts.filter((account) => {
+      const members = account.members ?? [];
+      if (!filterRole && !filterStatus) return true;
+      return members.some((m) => {
+        const roleOk = !filterRole || String(m.role_id ?? m.role) === String(filterRole);
+        const statusOk = !filterStatus || String(m.status) === String(filterStatus);
+        return roleOk && statusOk;
+      });
+    });
 
     const term = searchQuery.trim().toLowerCase();
-    if (!term) return grouped;
+    if (!term) return withMemberFilters;
 
-    return grouped.filter((account) => {
+    return withMemberFilters.filter((account) => {
       const inAccount =
         String(account.accountNumber ?? "").includes(term)
         || account.accountName?.toLowerCase().includes(term)
@@ -135,14 +165,36 @@ function UsersPageContent() {
 
       return inAccount || inMembers;
     });
-  }, [salesUsers, searchQuery, filterRole, filterStatus, accountMeta]);
+  }, [platformAccounts, salesUsers, searchQuery, filterRole, filterStatus, accountMeta]);
 
   const totalPages = Math.max(1, Math.ceil(users.length / PAGE_SIZE));
   const paged = users.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const pageStart = users.length ? (page - 1) * PAGE_SIZE + 1 : 0;
   const pageEnd = Math.min(page * PAGE_SIZE, users.length);
 
+  const blockedMemberSaleIds = useMemo(
+    () => buildBlockedMemberSaleIds(platformAccounts),
+    [platformAccounts],
+  );
+
+  const ensureMemberCanJoinAccount = (saleId, accountId) => {
+    try {
+      validateMemberCanJoinAccount({
+        saleId,
+        accounts: platformAccounts,
+        excludeAccountId: accountId,
+      });
+    } catch (err) {
+      toast.error(err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE);
+      throw err;
+    }
+  };
+
   const handleCreateUser = async (form) => {
+    const accountId = form.apiAccountId
+      ?? accountDraft.apiAccountId
+      ?? viewAccount?.apiAccountId;
+
     if (!form.accountName?.trim()) {
       toast.error("أدخل اسم الأكونت");
       return;
@@ -153,19 +205,38 @@ function UsersPageContent() {
       return;
     }
 
+    if (!accountId) {
+      toast.error("أنشئ الأكونت أولاً من الخطوة الأولى");
+      return;
+    }
+
     if (form.linkExisting && form.existingUserId) {
+      const saleId = form.existingUserId;
+      try {
+        ensureMemberCanJoinAccount(saleId, accountId);
+      } catch {
+        return;
+      }
       setSubmitting(true);
       try {
+        await addAccountUser({
+          account_id: accountId,
+          sale_id: saleId,
+        });
         updateAccountMeta(form.existingUserId, {
           accountName: form.accountName,
           accountNumber: accountPhoneCheck.normalized,
         });
         setAccountMeta(getAllAccountMeta());
-        toast.success("تم ربط الموظف بالأكونت");
+        toast.success("تم إضافة الموظف للأكونت");
         setCreateUserFormKey((k) => k + 1);
         await loadSalesUsers();
       } catch (err) {
-        toast.error(err.message || "فشل ربط الموظف");
+        toast.error(
+          isMemberAccountConflictError(err)
+            ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
+            : (err.message || "فشل ربط الموظف"),
+        );
       } finally {
         setSubmitting(false);
       }
@@ -213,6 +284,7 @@ function UsersPageContent() {
         password: form.password,
         role_id: roleId,
       });
+      await addAccountUser({ account_id: accountId, sale_id: id });
       ensureAccountMeta(id, {
         accountName: form.accountName,
         accountNumber: accountPhoneCheck.normalized,
@@ -222,7 +294,11 @@ function UsersPageContent() {
       setCreateUserFormKey((k) => k + 1);
       await loadSalesUsers();
     } catch (err) {
-      toast.error(err.message || "فشل إضافة الموظف");
+      toast.error(
+        isMemberAccountConflictError(err)
+          ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
+          : (err.message || "فشل إضافة الموظف"),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -246,6 +322,15 @@ function UsersPageContent() {
     setSubmitting(true);
     try {
       const staffId = editUser.uid ?? editUser.id;
+      const accountId = editUser.apiAccountId;
+
+      if (accountId) {
+        await updatePlatformAccount(accountId, {
+          name: form.accountName,
+          account_number: form.accountNumber,
+        });
+      }
+
       await updateSalesRecord(staffId, {
         name: form.fullName,
         phone: phoneCheck.normalized,
@@ -276,6 +361,18 @@ function UsersPageContent() {
     setDeletingId(deleteTarget.accountKey ?? deleteTarget.uid ?? deleteTarget.id);
     setDeleteTarget(null);
     try {
+      if (deleteTarget.apiAccountId) {
+        for (const member of members) {
+          if (member.linkId) {
+            await deleteAccountUser(member.linkId);
+          }
+        }
+        await deletePlatformAccount(deleteTarget.apiAccountId);
+        toast.success("تم حذف الأكونت بنجاح");
+        await loadSalesUsers();
+        return;
+      }
+
       for (const member of members) {
         const id = member.uid ?? member.id;
         await deleteSalesRecord(id);
@@ -296,6 +393,7 @@ function UsersPageContent() {
     const firstMember = account.members?.[0] ?? account;
     setEditUser({
       ...firstMember,
+      apiAccountId: account.apiAccountId,
       accountName: account.accountName ?? firstMember.accountName,
       accountNumber: account.accountNumber ?? firstMember.accountNumber,
       members: account.members ?? [firstMember],
@@ -308,6 +406,7 @@ function UsersPageContent() {
     setAccountDraft({
       accountName: account.accountName ?? "",
       accountNumber: normalizeSaudiPhoneForInputFiveStart(account.accountNumber ?? ""),
+      apiAccountId: account.apiAccountId ?? null,
     });
     setCreateStep("user");
     setCreateUserFormKey((k) => k + 1);
@@ -317,6 +416,16 @@ function UsersPageContent() {
 
   const handleRemoveMemberFromAccount = async (member) => {
     if (!member) return;
+    if (member.linkId) {
+      try {
+        await deleteAccountUser(member.linkId);
+        toast.success("تم إزالة الموظف من الأكونت");
+        await loadSalesUsers();
+      } catch (err) {
+        toast.error(err.message || "فشل إزالة الموظف");
+      }
+      return;
+    }
     const id = member.uid ?? member.id;
     if (!id) return;
     try {
@@ -348,23 +457,46 @@ function UsersPageContent() {
       mode="account"
       existingSales={salesUsers}
       accountMeta={accountMeta}
+      blockedMemberSaleIds={blockedMemberSaleIds}
       roles={roleOptions}
       rolesReady={!rolesLoading && roleOptions.length > 0}
       defaultRoleId={getDefaultRoleId(apiRoles)}
       loading={submitting}
       initial={{ accountName: "", accountNumber: "" }}
-      onSubmit={(draft) => {
-        setAccountDraft({
-          accountName: draft.accountName,
-          accountNumber: draft.accountNumber,
-        });
-        setCreateStep("user");
-        setCreateUserFormKey((k) => k + 1);
+      onSubmit={async (draft) => {
+        const phoneCheck = validatePhoneTenDigitsFiveStart(draft.accountNumber);
+        if (!draft.accountName?.trim()) {
+          toast.error("أدخل اسم الأكونت");
+          return;
+        }
+        if (!phoneCheck.valid) {
+          toast.error(phoneCheck.message || "أدخل رقم جوال سعودي صحيح للأكونت");
+          return;
+        }
+        setSubmitting(true);
+        try {
+          const created = await createPlatformAccount({
+            name: draft.accountName.trim(),
+            account_number: phoneCheck.normalized,
+          });
+          setAccountDraft({
+            accountName: created.name ?? draft.accountName,
+            accountNumber: created.account_number ?? phoneCheck.normalized,
+            apiAccountId: created.id,
+          });
+          setCreateStep("user");
+          setCreateUserFormKey((k) => k + 1);
+          toast.success("تم إنشاء الأكونت — أضيفي الموظف الآن");
+        } catch (err) {
+          toast.error(err.message || "فشل إنشاء الأكونت");
+        } finally {
+          setSubmitting(false);
+        }
       }}
       onCancel={() => {
         setShowCreate(false);
         setCreateStep("account");
-        setAccountDraft({ accountName: "", accountNumber: "" });
+        setAccountDraft({ accountName: "", accountNumber: "", apiAccountId: null });
       }}
     />
   ) : (
@@ -374,6 +506,7 @@ function UsersPageContent() {
       accountDraft={accountDraft}
       existingSales={salesUsers}
       accountMeta={accountMeta}
+      blockedMemberSaleIds={blockedMemberSaleIds}
       roles={roleOptions}
       rolesReady={!rolesLoading && roleOptions.length > 0}
       defaultRoleId={getDefaultRoleId(apiRoles)}
@@ -384,7 +517,7 @@ function UsersPageContent() {
       onCancel={() => {
         setShowCreate(false);
         setCreateStep("account");
-        setAccountDraft({ accountName: "", accountNumber: "" });
+        setAccountDraft({ accountName: "", accountNumber: "", apiAccountId: null });
       }}
     />
   );
@@ -424,7 +557,7 @@ function UsersPageContent() {
             onClick={() => {
               setShowCreate((v) => !v);
               setCreateStep("account");
-              setAccountDraft({ accountName: "", accountNumber: "" });
+              setAccountDraft({ accountName: "", accountNumber: "", apiAccountId: null });
               setCreateUserFormKey((k) => k + 1);
             }}
             className="text-xs text-gray-500 hover:text-gray-700 border border-gray-200 px-3 py-1.5 rounded-lg"
@@ -530,15 +663,14 @@ function UsersPageContent() {
         onAddEmployeeSubmit={async (form) => {
           const draft = {
             ...form,
+            apiAccountId: viewAccount?.apiAccountId,
             accountName: viewAccount?.accountName ?? form.accountName,
             accountNumber: viewAccount?.accountNumber ?? form.accountNumber,
           };
           await handleCreateUser(draft);
         }}
         onRemoveMember={handleRemoveMemberFromAccount}
-        onAssignTo={(entry) => {
-          toast.success(`تم تعيين ${entry.userName} لمدة ${entry.days} يوم`);
-        }}
+        blockedMemberSaleIds={blockedMemberSaleIds}
       />
 
       <AppModal
@@ -584,7 +716,11 @@ function UsersPageContent() {
         {editUser && (
           <AccountWizardForm
             mode="edit"
-            accountDraft={{ accountName: editUser.accountName, accountNumber: editUser.accountNumber }}
+            accountDraft={{
+              accountName: editUser.accountName,
+              accountNumber: editUser.accountNumber,
+              apiAccountId: editUser.apiAccountId,
+            }}
             initial={editUser}
             roles={roleOptions}
             rolesReady={!rolesLoading && roleOptions.length > 0}

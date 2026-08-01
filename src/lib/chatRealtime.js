@@ -1,0 +1,75 @@
+import {
+  getPusher,
+  buildTripChannelName,
+  buildDriverSaleChannelName,
+  TRIP_CHAT_EVENT,
+  DRIVER_SALE_CHAT_EVENT,
+} from "./pusherClient.js";
+
+/** Normalize API / Pusher payload into a consistent message shape */
+export function normalizeChatMessage(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const attachments = payload.attachments ?? payload.attachment ?? [];
+  return {
+    id: payload.id,
+    trip_id: payload.trip_id ?? payload.tripId ?? null,
+    sender_id: payload.sender_id ?? payload.senderId ?? "",
+    receiver_id: payload.receiver_id ?? payload.receiverId ?? "",
+    type: payload.type ?? "message",
+    message: payload.message ?? "",
+    attachments: Array.isArray(attachments) ? attachments : (attachments ? [attachments] : []),
+    created_at: payload.created_at ?? payload.createdAt ?? new Date().toISOString(),
+    updated_at: payload.updated_at ?? payload.updatedAt ?? null,
+  };
+}
+
+/** Append a message without duplicates (matched by id) */
+export function appendUniqueMessage(messages, incoming) {
+  const msg = normalizeChatMessage(incoming);
+  if (!msg) return messages;
+  const list = Array.isArray(messages) ? messages : [];
+  if (msg.id != null && list.some((m) => String(m.id) === String(msg.id))) {
+    return list;
+  }
+  return [...list, msg].sort(
+    (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
+  );
+}
+
+function bindChannelEvent(channelName, eventName, onMessage) {
+  const pusher = getPusher();
+  const channel = pusher.subscribe(channelName);
+
+  const handler = (data) => {
+    const msg = normalizeChatMessage(data);
+    if (msg) onMessage?.(msg);
+  };
+
+  channel.bind(eventName, handler);
+
+  return () => {
+    channel.unbind(eventName, handler);
+  };
+}
+
+/**
+ * Subscribe to trip chat realtime updates.
+ * Channel: trip.{trip_id} — Event: trip.message.sent
+ */
+export function subscribeTripChat(tripId, onMessage) {
+  if (!tripId) return () => {};
+  return bindChannelEvent(buildTripChannelName(tripId), TRIP_CHAT_EVENT, onMessage);
+}
+
+/**
+ * Subscribe to driver ↔ sale chat realtime updates.
+ * Channel: driver-sale.{sorted_ids} — Event: driver.sale.message.sent
+ */
+export function subscribeDriverSaleChat(senderId, receiverId, onMessage) {
+  if (!senderId || !receiverId) return () => {};
+  return bindChannelEvent(
+    buildDriverSaleChannelName(senderId, receiverId),
+    DRIVER_SALE_CHAT_EVENT,
+    onMessage,
+  );
+}

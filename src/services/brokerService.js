@@ -1,6 +1,7 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
+import { getIdToken } from "./authService.js";
 
-const API_BASE = "https://drivo1.elmoroj.com/api";
+const API_BASE = "/api";
 
 function asList(json) {
   if (Array.isArray(json)) return json;
@@ -155,35 +156,227 @@ export async function fetchBrokerById(id, signal) {
   return normalizeBroker(json?.broker ?? json?.data ?? json);
 }
 
+async function authJsonHeaders(json = false) {
+  const token = await getIdToken();
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+function normalizeBrokerTripRow(t) {
+  const totalPrice = Number(t.total_price ?? t.price ?? 0) || 0;
+  const amountPaid = Number(t.amount_paid ?? 0) || 0;
+  const remaining = t.remaining_amount != null
+    ? Number(t.remaining_amount) || 0
+    : Math.max(0, totalPrice - amountPaid);
+  return {
+    id: t.id ?? t.trip_id,
+    from: t.from ?? t.from_location ?? "",
+    to: t.to ?? t.to_location ?? "",
+    status: t.status ?? t.trip_status ?? "",
+    total_price: totalPrice,
+    amount_paid: amountPaid,
+    remaining_amount: remaining,
+    our_commission: Number(t.our_commission ?? 0) || 0,
+    broker_commission: Number(
+      t.broker_commission ?? t.commission_amount ?? 0,
+    ) || 0,
+    date: t.trip_date ?? t.start_date ?? t.date ?? null,
+    trip_date: t.trip_date ?? t.start_date ?? t.date ?? null,
+    created_at: t.created_at ?? t.createdAt ?? null,
+  };
+}
+
+function mergeBrokerTripDates(row, meta) {
+  if (!meta) return row;
+  const tripDate = row.trip_date ?? meta.trip_date ?? null;
+  const createdAt = row.created_at ?? meta.created_at ?? null;
+  return {
+    ...row,
+    trip_date: tripDate,
+    created_at: createdAt,
+    date: createdAt,
+  };
+}
+
+/** تواريخ الرحلة من can-withdraw (قائمة trips لا تُرجع created_at / trip_date) */
+async function fetchBrokerTripDateMeta(brokerId, signal) {
+  try {
+    const res = await fetch(`${API_BASE}/brokers/can-withdraw`, {
+      headers: await authJsonHeaders(),
+      signal,
+    });
+    if (!res.ok) return new Map();
+    const json = await res.json();
+    const blocks = Array.isArray(json?.data) ? json.data : asList(json);
+    const block = blocks.find((b) => String(b.broker?.id) === String(brokerId));
+    const brokerCreated = block?.broker?.created_at ?? block?.broker?.createdAt ?? null;
+    const trips = block?.trips ?? [];
+    const map = new Map();
+    for (const t of trips) {
+      const tripId = t.id ?? t.trip_id;
+      if (tripId == null) continue;
+      map.set(String(tripId), {
+        trip_date: t.trip_date ?? t.start_date ?? t.date ?? null,
+        created_at: t.created_at ?? t.createdAt ?? brokerCreated ?? null,
+      });
+    }
+    return map;
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    return new Map();
+  }
+}
+
+async function fetchTripCreatedMeta(tripId, signal) {
+  const res = await fetch(`${API_BASE}/trips-without-driver/${tripId}`, {
+    headers: await authJsonHeaders(),
+    signal,
+  });
+  if (!res.ok) return null;
+  const json = await res.json();
+  const trip = json?.data ?? json?.trip ?? json;
+  if (!trip || typeof trip !== "object") return null;
+  return {
+    trip_date: trip.trip_date ?? trip.start_date ?? trip.date ?? null,
+    created_at: trip.created_at ?? trip.createdAt ?? null,
+  };
+}
+
+async function enrichBrokerTripsMissingDates(rows, signal) {
+  const missing = rows.filter((r) => r.id != null && !r.created_at);
+  if (!missing.length) return rows;
+
+  const pairs = await Promise.all(
+    missing.map(async (row) => {
+      try {
+        const meta = await fetchTripCreatedMeta(row.id, signal);
+        return [String(row.id), meta];
+      } catch (e) {
+        if (e?.name === "AbortError") throw e;
+        return [String(row.id), null];
+      }
+    }),
+  );
+
+  const metaById = new Map(pairs.filter(([, meta]) => meta));
+  return rows.map((row) => mergeBrokerTripDates(row, metaById.get(String(row.id))));
+}
+
 /** GET /api/brokers/:id/trips — تفاصيل رحلات الوسيط */
 export async function fetchBrokerTrips(id, signal) {
   if (id == null || id === "") throw new Error("معرّف الوسيط غير متوفر");
-  const res = await fetch(`${API_BASE}/brokers/${id}/trips`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
+  const headers = await authJsonHeaders();
+  const [res, dateMeta] = await Promise.all([
+    fetch(`${API_BASE}/brokers/${id}/trips`, { headers, signal }),
+    fetchBrokerTripDateMeta(id, signal),
+  ]);
   if (!res.ok) throw new Error(`فشل تحميل رحلات الوسيط (${res.status})`);
   const json = await res.json();
   const list = Array.isArray(json?.data) ? json.data : asList(json);
-  return list.map((t) => {
-    const totalPrice = Number(t.total_price ?? t.price ?? 0) || 0;
-    const amountPaid = Number(t.amount_paid ?? 0) || 0;
-    const remaining = t.remaining_amount != null
-      ? Number(t.remaining_amount) || 0
-      : Math.max(0, totalPrice - amountPaid);
-    return {
-      id: t.id ?? t.trip_id,
-      from: t.from ?? t.from_location ?? "",
-      to: t.to ?? t.to_location ?? "",
-      status: t.status ?? t.trip_status ?? "",
-      total_price: totalPrice,
-      amount_paid: amountPaid,
-      remaining_amount: remaining,
-      our_commission: Number(t.our_commission ?? 0) || 0,
-      broker_commission: Number(t.broker_commission ?? 0) || 0,
-      date: t.trip_date ?? t.start_date ?? t.created_at ?? t.date ?? null,
-    };
+  const rows = list.map((raw) => {
+    const row = normalizeBrokerTripRow(raw);
+    return mergeBrokerTripDates(row, dateMeta.get(String(row.id)));
   });
+  return enrichBrokerTripsMissingDates(rows, signal);
+}
+
+/** POST /api/broker-withdraw-request */
+export async function submitBrokerWithdrawRequest({ trip_id, broker_id }) {
+  const res = await fetch(`${API_BASE}/broker-withdraw-request`, {
+    method: "POST",
+    headers: await authJsonHeaders(true),
+    body: JSON.stringify({
+      trip_id: Number(trip_id) || trip_id,
+      broker_id: Number(broker_id) || broker_id,
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.message || json?.error || `فشل طلب السحب (${res.status})`);
+  }
+  return json;
+}
+
+/** وسطاء بسحب معتمد — من trip-edit-requeststest (لا يوجد مسار approved-broker-withdrawals على السيرفر) */
+export async function fetchApprovedBrokerWithdrawals(signal) {
+  return fetchApprovedBrokerWithdrawalsFallback(signal);
+}
+
+function parseChangesObject(raw) {
+  if (!raw) return {};
+  if (typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function mapApprovedBrokerWithdrawRows(list) {
+  return (Array.isArray(list) ? list : []).map((row) => {
+    const broker = normalizeBroker(row.broker ?? {});
+    const trip = normalizeBrokerTripRow(row.trip ?? {});
+    const ch = parseChangesObject(row.changes);
+    return {
+      broker,
+      brokerId: broker?.id ?? row.broker_id ?? ch.broker_id,
+      trip,
+      tripId: trip?.id ?? row.trip_id ?? ch.trip_id,
+      amount: Number(ch.amount ?? row.amount ?? trip.broker_commission ?? trip.our_commission ?? 0) || 0,
+    };
+  }).filter((r) => r.brokerId && r.tripId);
+}
+
+async function fetchApprovedBrokerWithdrawalsFallback(signal) {
+  try {
+    const res = await fetch(`${API_BASE}/trip-edit-requeststest`, {
+      headers: await authJsonHeaders(),
+      signal,
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const list = asList(json);
+    const approved = list.filter((row) => {
+      if (String(row.request_type ?? "").toLowerCase() !== "broker_withdraw") return false;
+      const st = String(row.status ?? row.request_status ?? "").toLowerCase();
+      return st === "approved" || st === "موافق";
+    });
+    return mapApprovedBrokerWithdrawRows(
+      approved.map((row) => {
+        const ch = parseChangesObject(row.changes);
+        return {
+          broker_id: row.broker_id ?? ch.broker_id,
+          trip_id: row.trip_id ?? ch.trip_id,
+          broker: row.broker,
+          trip: row.trip,
+          changes: ch,
+        };
+      }),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** وسطاء معتمدون لرحلة معيّنة (لإسناد دفعة / عمولة وسيط) */
+export function filterApprovedBrokerRecipients(rows, tripId) {
+  const tid = String(tripId ?? "").trim();
+  if (!tid) return [];
+  return rows
+    .filter((r) => String(r.tripId) === tid)
+    .map((r) => ({
+      id: r.brokerId,
+      name: r.broker?.name ?? "",
+      last_name: "",
+      phone: r.broker?.phone ?? "",
+      broker_code: r.broker?.broker_code ?? "",
+      withdraw_amount: r.amount,
+    }));
 }
 
 /** POST /api/brokers — FormData */

@@ -17,7 +17,7 @@
 
 ### 3. Add Payment to Trip
 - **File:** `src/components/TripsListPage.jsx` (inline `AddPaymentModal`)
-- **What works:** Full form with amount, transfer method, account numbers, date, image upload, note. Submits via `FormData` to `POST /api/trips/:tripId/add-payment`. Shows loading state and API error.
+- **What works:** Full form with amount, transfer method, account numbers, date, image upload, note. Submits via `FormData` to `POST /api/trips/:tripId/add-paymenttest`. Shows loading state and API error.
 - **Implementation:** Controlled form state, `FormData`, `fetch` POST.
 
 ### 4. Driver Management — Full CRUD

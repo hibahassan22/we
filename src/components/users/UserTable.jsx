@@ -221,7 +221,6 @@ export default function UserTable({
               <tr>
                 <th className="px-6 py-3.5 text-xs font-semibold text-gray-500">الاكونت</th>
                 <th className="px-6 py-3.5 text-xs font-semibold text-gray-500">عدد الموظفين</th>
-                <th className="px-6 py-3.5 text-xs font-semibold text-gray-500">تاريخ الإنشاء</th>
                 <th className="px-6 py-3.5 text-xs font-semibold text-gray-500">إجراءات</th>
               </tr>
             </thead>
@@ -243,9 +242,6 @@ export default function UserTable({
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">
                     {u.memberCount ?? u.members?.length ?? 1} موظف
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                    {fmtDate(u.createdAt)}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     <AccountActions user={u} {...actions} />

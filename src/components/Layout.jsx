@@ -18,7 +18,10 @@ import {
   parseLocationMessage,
   isMessageRead,
 } from "../services/driverSaleChatService.js";
-import { formatChatTime, driverDisplayName } from "../services/tripChatService.js";
+import { formatChatTime, driverDisplayName, tripMessageAudios } from "../services/tripChatService.js";
+import { appendUniqueMessage, normalizeChatMessage } from "../lib/chatRealtime.js";
+import { useDriverSaleChatRealtime } from "../hooks/useChatRealtime.js";
+import { subscribeDriverSaleChat } from "../lib/chatRealtime.js";
 import { useToast } from "../lib/toast.jsx";
 import PageTransition from "./PageTransition";
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
@@ -37,6 +40,8 @@ const ALL_NAV = [
   { label:"لوحة التحكم",     route:"/dashboard",    icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg> },
   { label:"السائقين",        route:"/drivers",       icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg> },
   { label:"سجل الرحلات",     route:"/trips",         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg> },
+  { label:"المراجعات",       route:"/reviews",       icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg> },
+  { label:"المحادثات",       route:"/conversations", icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg> },
   { label:"إنشاء رحلة",      route:"/create-trip",   icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"/></svg> },
   { label:"العملاء",          route:"/clients",       icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> },
   { label:"إدارة الوسطاء",    route:"/brokers",       icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg> },
@@ -44,10 +49,13 @@ const ALL_NAV = [
   { label:"الدعم الفني",     route:"/support",       icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"/></svg> },
   { label:"إدارة الاشعارات", route:"/notifications", icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6 6 0 10-12 0v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg> },
   { label:"سجل النشاطات",    route:"/activity",      icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg> },
+  { label:"سجل التغييرات",   route:"/changelog",     icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg> },
   { label:"مركز الموافقات",  route:"/approvals",     icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg> },
+  { label:"الاعتمادات",     route:"/authorizations", icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg> },
   { label:"الصلاحيات",       route:"/permissions",   icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg> },
   { label:"المستخدمين",      route:"/users",         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg> },
   { label:"الأكاونتات",      route:"/accounts-users", icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm0 3h18M7 15h1m4 0h1" /></svg> },
+  { label:"بروفايل الموظفين", route:"/employee-profile", icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg> },
   { label:"إدارة النظام",    route:"/system",        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg> },
   { label:"الاعدادات",       route:"/settings",      icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg> },
 ];
@@ -61,8 +69,19 @@ const ACCOUNTS_NAV = {
     { label: "الأكاونتات", route: "/accounts/employees" },
     { label: "الاستردادات", route: "/accounts/refunds" },
     { label: "المصروفات", route: "/accounts/expenses" },
+    {
+      label: "طلبات",
+      children: [
+        { label: "سحب", route: "/accounts/requests/withdrawal" },
+        { label: "استرداد", route: "/accounts/requests/refund" },
+      ],
+    },
   ],
 };
+
+function flattenAccountRoutes(items = []) {
+  return items.flatMap((item) => (item.children ? flattenAccountRoutes(item.children) : [item]));
+}
 
 const REPORTS_NAV = {
   label: "التقارير",
@@ -74,9 +93,13 @@ const REPORTS_NAV = {
 };
 
 function isAccountsChildRoute(pathname) {
-  return ACCOUNTS_NAV.children.some(
+  return flattenAccountRoutes(ACCOUNTS_NAV.children).some(
     (child) => pathname === child.route || pathname.startsWith(`${child.route}/`),
   );
+}
+
+function isRequestsChildRoute(pathname) {
+  return pathname.startsWith("/accounts/requests");
 }
 
 function isReportsChildRoute(pathname) {
@@ -229,15 +252,54 @@ function ChatModal({ isOpen, onClose, currentUser }) {
     markChatDriverRead(selected.chatUserId);
   }, [isOpen, selected, loadMessages]);
 
+  const selectedPartnerId = selected?.chatUserId || getDriverChatUserId(selected) || "";
+
+  useDriverSaleChatRealtime(
+    myId,
+    selectedPartnerId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+      const preview = msg.message || (msg.attachments?.length ? "📷 مرفق" : "رسالة");
+      setDrivers((prev) => prev.map((d) => {
+        const pid = d.chatUserId || getDriverChatUserId(d);
+        if (String(pid) !== String(selectedPartnerId)) return d;
+        return {
+          ...d,
+          lastMessage: preview,
+          lastMessageTime: formatChatTime(msg.created_at),
+          lastMessageAt: msg.created_at ? new Date(msg.created_at).getTime() : Date.now(),
+        };
+      }));
+    }, [selectedPartnerId]),
+    isOpen && Boolean(selected) && Boolean(myId) && Boolean(selectedPartnerId),
+  );
+
+  // Global listener: mark unread badge for any driver message while modal is closed or different driver selected
   useEffect(() => {
-    if (!isOpen || !selected) return undefined;
-    const timer = setInterval(() => {
-      fetchMessagesForDriver(selected, myId)
-        .then(setMessages)
-        .catch(() => {});
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [isOpen, selected, myId]);
+    if (!myId || !isOpen) return undefined;
+    const unsubs = drivers.map((d) => {
+      const pid = d.chatUserId || getDriverChatUserId(d);
+      if (!pid || pid === selectedPartnerId) return null;
+      return subscribeDriverSaleChat(myId, pid, (msg) => {
+        const normalized = normalizeChatMessage(msg);
+        if (!normalized) return;
+        if (String(normalized.sender_id) === String(myId)) return;
+        markChatDriverUnread(pid);
+        const preview = normalized.message || (normalized.attachments?.length ? "📷 مرفق" : "رسالة");
+        setDrivers((prev) => prev.map((dr) => {
+          const drPid = dr.chatUserId || getDriverChatUserId(dr);
+          if (String(drPid) !== String(pid)) return dr;
+          return {
+            ...dr,
+            lastMessage: preview,
+            lastMessageTime: formatChatTime(normalized.created_at),
+            lastMessageAt: normalized.created_at ? new Date(normalized.created_at).getTime() : Date.now(),
+          };
+        }));
+      });
+    }).filter(Boolean);
+    return () => unsubs.forEach((u) => u());
+  }, [myId, isOpen, drivers, selectedPartnerId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -274,12 +336,18 @@ function ChatModal({ isOpen, onClose, currentUser }) {
       toast.error("تعذر تحديد السائق");
       return false;
     }
-    await sendDriverSaleChatMessage({
+    const res = await sendDriverSaleChatMessage({
       senderId: myId,
       receiverId,
       message: text,
       attachments: files,
     });
+    const newMsg = res?.data;
+    if (newMsg) {
+      setMessages((prev) => appendUniqueMessage(prev, newMsg));
+    } else {
+      await loadMessages(selected);
+    }
     const now = new Date();
     const timeLabel = now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
     const preview = previewLabel ?? text ?? (files.length ? "📷 صورة" : "");
@@ -288,7 +356,6 @@ function ChatModal({ isOpen, onClose, currentUser }) {
         ? { ...d, lastMessage: preview, lastMessageTime: timeLabel, lastMessageAt: now.getTime() }
         : d
     )));
-    await loadMessages(selected);
     return true;
   };
 
@@ -495,6 +562,8 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                     messages.map((m) => {
                       const isMe = String(m.sender_id) === String(myId);
                       const files = messageAttachments(m);
+                      const audios = tripMessageAudios(m);
+                      const imageFiles = files.filter((url) => !/\.(webm|ogg|mp3|m4a|wav|aac|opus|mpeg|mpga|3gp|amr)(\?|$)/i.test(url.toLowerCase()) && !url.toLowerCase().includes("/trip_chat/"));
                       const location = parseLocationMessage(m.message);
                       const read = isMessageRead(m);
                       return (
@@ -518,11 +587,25 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                                 عرض الموقع على الخريطة
                               </a>
                             ) : (
-                              m.message && <p className="whitespace-pre-wrap break-words">{m.message}</p>
+                              m.message && !/^تسجيل صوت$|^صورة$|^مرفق$/.test(m.message) && <p className="whitespace-pre-wrap break-words">{m.message}</p>
                             )}
-                            {files.length > 0 && (
-                              <div className={`grid gap-1.5 ${files.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${m.message && !location ? "mt-2" : ""}`}>
-                                {files.map((url, idx) => (
+                            {audios.length > 0 && (
+                              <div className={`space-y-2 ${m.message && !location ? "mt-2" : ""}`}>
+                                {audios.map((url, idx) => (
+                                  <div key={idx} className="flex items-center gap-2 rounded-xl bg-black/10 px-2.5 py-2 min-w-[200px]">
+                                    <span className="shrink-0 w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
+                                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18A9 9 0 0012 3zm-1 13V8l6 4-6 4z"/></svg>
+                                    </span>
+                                    <audio controls preload="metadata" className="flex-1 h-9 min-w-0">
+                                      <source src={url} />
+                                    </audio>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {imageFiles.length > 0 && (
+                              <div className={`grid gap-1.5 ${imageFiles.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${(m.message && !location) || audios.length ? "mt-2" : ""}`}>
+                                {imageFiles.map((url, idx) => (
                                   <a key={idx} href={url} target="_blank" rel="noreferrer" className="block">
                                     <ChatMediaImage
                                       src={url}
@@ -657,6 +740,7 @@ export default function Layout({ children }) {
   const [chatOpen,  setChatOpen]  = useState(false);
   const [bellOpen,  setBellOpen]  = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(() => isAccountsChildRoute(location.pathname));
+  const [requestsOpen, setRequestsOpen] = useState(() => isRequestsChildRoute(location.pathname));
   const [reportsOpen, setReportsOpen] = useState(() => isReportsChildRoute(location.pathname));
   const unreadCount = useUnreadCount();
   const chatUnreadCount = useChatUnreadCount();
@@ -673,6 +757,9 @@ export default function Layout({ children }) {
     if (isAccountsChildRoute(location.pathname)) {
       setAccountsOpen(true);
     }
+    if (isRequestsChildRoute(location.pathname)) {
+      setRequestsOpen(true);
+    }
   }, [location.pathname]);
 
   useEffect(() => {
@@ -688,7 +775,15 @@ export default function Layout({ children }) {
   const avatar    = user?.imageUrl;
 
   const navItems = ALL_NAV.filter((item) => isAdmin || canRoute(item.route));
-  const accountsChildren = ACCOUNTS_NAV.children.filter((item) => isAdmin || canRoute(item.route));
+  const accountsChildren = ACCOUNTS_NAV.children
+    .map((item) => {
+      if (item.children) {
+        const nested = item.children.filter((child) => isAdmin || canRoute(child.route));
+        return nested.length ? { ...item, children: nested } : null;
+      }
+      return isAdmin || canRoute(item.route) ? item : null;
+    })
+    .filter(Boolean);
   const reportsChildren = REPORTS_NAV.children.filter((item) => isAdmin || canRoute(item.route));
   const showAccountsNav = accountsChildren.length > 0;
   const showReportsNav = reportsChildren.length > 0;
@@ -756,6 +851,63 @@ export default function Layout({ children }) {
         {accountsOpen && (
           <div className="mr-3 pr-2 border-r border-[#c9a84c]/20 space-y-0.5">
             {accountsChildren.map((child) => {
+              if (child.children) {
+                const groupActive = child.children.some(
+                  (sub) =>
+                    location.pathname === sub.route
+                    || location.pathname.startsWith(`${sub.route}/`),
+                );
+                return (
+                  <div key={child.label} className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setRequestsOpen((open) => !open)}
+                      className={
+                        "w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-200 text-right " +
+                        (groupActive
+                          ? "bg-[#c9a84c]/20 text-[#f5d98b] border border-[#c9a84c]/25"
+                          : "text-gray-500 hover:text-white hover:bg-white/5")
+                      }
+                    >
+                      <span className="truncate flex-1">{child.label}</span>
+                      <svg
+                        className={`w-3 h-3 shrink-0 transition-transform ${requestsOpen ? "rotate-180" : ""}`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    {requestsOpen && (
+                      <div className="mr-2 pr-2 border-r border-[#c9a84c]/15 space-y-0.5">
+                        {child.children.map((sub) => {
+                          const active =
+                            location.pathname === sub.route
+                            || location.pathname.startsWith(`${sub.route}/`);
+                          return (
+                            <button
+                              key={sub.route}
+                              type="button"
+                              onClick={() => navigate(sub.route)}
+                              className={
+                                "w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-all duration-200 text-right " +
+                                (active
+                                  ? "bg-[#c9a84c]/25 text-[#f5d98b]"
+                                  : "text-gray-500 hover:text-white hover:bg-white/5")
+                              }
+                            >
+                              <span className="truncate flex-1">{sub.label}</span>
+                              {active && <span className="w-1.5 h-1.5 bg-[#c9a84c] rounded-full shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
               const active =
                 location.pathname === child.route ||
                 location.pathname.startsWith(`${child.route}/`);

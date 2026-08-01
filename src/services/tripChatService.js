@@ -1,20 +1,43 @@
-import {
-  sendDriverSaleChatMessage,
-  fetchDriverSaleConversation,
-  messageAttachments,
-} from "./driverSaleChatService.js";
+import { getIdToken, getSession } from "./authService.js";
+import { getDriverChatUserId, fetchAllDrivers } from "./driverSaleChatService.js";
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
+import { resolveChatMessageType } from "../lib/chatMessageType.js";
+import { normalizeChatMessage } from "../lib/chatRealtime.js";
+import { collectStaffChatIds } from "../lib/chatIdentity.js";
+import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
+import {
+  isAudioFile,
+  prepareAudioFileForUpload,
+  audioUploadFileName,
+} from "../lib/chatAudioUpload.js";
 
 const API_BASE = "https://drivo1.elmoroj.com/api";
+
+async function tripChatAuthHeaders(json = false) {
+  const session = getSession();
+  const token = session?.token ?? session?.sale?.token ?? await getIdToken();
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+function formatApiError(json, status) {
+  const errors = json?.errors;
+  if (errors && typeof errors === "object") {
+    const lines = Object.entries(errors).flatMap(([field, val]) => {
+      const msgs = Array.isArray(val) ? val : [val];
+      return msgs.filter(Boolean).map((m) => `${field}: ${m}`);
+    });
+    if (lines.length) return lines.join(" — ");
+  }
+  return json?.message ?? json?.error ?? `خطأ ${status}`;
+}
 
 async function parseJsonResponse(res) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg =
-      json?.message
-      ?? json?.error
-      ?? `خطأ ${res.status}`;
-    const err = new Error(msg);
+    const err = new Error(formatApiError(json, res.status));
     err.status = res.status;
     throw err;
   }
@@ -51,7 +74,11 @@ function isAudioAttachmentUrl(url) {
   const s = String(url ?? "").toLowerCase();
   if (!s) return false;
   if (s.startsWith("data:audio/")) return true;
-  return /\.(webm|ogg|mp3|m4a|wav|aac|opus)(\?|$)/i.test(s);
+  if (/\.(webm|ogg|mp3|m4a|wav|aac|opus|mpeg|mpga|mp4a|3gp|3gpp|amr|flac|caf|wma)(\?|$)/i.test(s)) return true;
+  if (s.includes("/trip_chat/") || s.includes("/chat/")) {
+    return !/\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(s) && !s.startsWith("data:image/");
+  }
+  return false;
 }
 
 function isImageAttachmentUrl(url) {
@@ -59,7 +86,8 @@ function isImageAttachmentUrl(url) {
   if (!s) return false;
   if (s.startsWith("data:image/")) return true;
   if (/\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(s)) return true;
-  if (s.includes("/storage/") && !isAudioAttachmentUrl(s)) return true;
+  if (isAudioAttachmentUrl(s)) return false;
+  if (s.includes("/storage/") && !s.includes("/trip_chat/")) return true;
   return false;
 }
 
@@ -115,8 +143,23 @@ export function tripChatDisplayText(message) {
   return raw.replace(/\s+/g, " ").trim();
 }
 
-/** معاينة مختصرة للقائمة */
+/** معاينة مختصرة للقائمة (نص أو كائن last_message من الـ API) */
 export function tripChatPreviewText(message) {
+  if (message && typeof message === "object" && !Array.isArray(message)) {
+    const type = String(message.type ?? "").toLowerCase();
+    if (type === "audio") return "🎙️ تسجيل صوت";
+    if (type === "image") return "📷 صورة";
+    if (type === "url") {
+      if (tripMessageImages(message).length) return "📷 صورة";
+      if (tripMessageAudios(message).length) return "🎙️ تسجيل صوت";
+      const t = tripChatDisplayText(message.message);
+      return t ? (t.length > 50 ? `${t.slice(0, 50)}…` : t) : "🔗 رابط";
+    }
+    if (tripMessageAudios(message).length) return "🎙️ تسجيل صوت";
+    if (tripMessageImages(message).length) return "📷 صورة";
+    return tripChatPreviewText(message.message ?? "");
+  }
+
   const text = tripChatDisplayText(message);
   if (text) return text.length > 50 ? `${text.slice(0, 50)}…` : text;
   if (extractMarkedAudioUrls(message).length || extractInlineMediaUrls(message).some((u) => isAudioAttachmentUrl(u))) {
@@ -150,10 +193,10 @@ export function tripMessageFiles(m) {
 /** صور فقط */
 export function tripMessageImages(m) {
   const markedAudio = new Set(extractMarkedAudioUrls(m?.message).map((u) => normalizeMediaUrl(u)));
-  const voiceHint = /AUDIO:|تسجيل صوت/i.test(String(m?.message ?? ""));
+  const voiceHint = /AUDIO:|تسجيل صوت/i.test(String(m?.message ?? ""))
+    || String(m?.type ?? "").toLowerCase() === "audio";
   return tripMessageFiles(m).filter((url) => {
     if (markedAudio.has(url)) return false;
-    // رسالة صوت: متتجاهل روابط التخزين بدون امتداد صورة واضح
     if (voiceHint && !/\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(url) && !String(url).startsWith("data:image/")) {
       return false;
     }
@@ -166,189 +209,222 @@ export function tripMessageAudios(m) {
   const marked = extractMarkedAudioUrls(m?.message).map((u) => normalizeMediaUrl(u));
   const files = tripMessageFiles(m);
   const fromExt = files.filter((url) => isAudioAttachmentUrl(url));
-  const voiceHint = /AUDIO:|تسجيل صوت/i.test(String(m?.message ?? ""));
-  // رسالة صوت: أي رابط مش صورة بامتداد واضح = صوت (حتى /storage/ بدون امتداد)
+  const voiceHint = /AUDIO:|تسجيل صوت/i.test(String(m?.message ?? ""))
+    || String(m?.type ?? "").toLowerCase() === "audio";
   const inferred = voiceHint
-    ? files.filter((url) => {
-        if (/\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(url) || String(url).startsWith("data:image/")) {
-          return false;
-        }
-        return true;
-      })
+    ? files.filter((url) => !isImageAttachmentUrl(url))
     : [];
-  return [...new Set([...marked, ...fromExt, ...inferred].filter(Boolean))];
+  // أي مرفق تحت trip_chat أو بامتداد صوت
+  const fromTripChat = files.filter((url) => {
+    const s = String(url).toLowerCase();
+    return s.includes("/trip_chat/") && !isImageAttachmentUrl(url);
+  });
+  return [...new Set([...marked, ...fromExt, ...inferred, ...fromTripChat].filter(Boolean))];
 }
 
-/** GET /api/trip-chats */
-export async function fetchTripChatsList(signal) {
-  const res = await fetch(`${API_BASE}/trip-chats`, {
-    headers: { Accept: "application/json" },
+/** يحوّل عنصر GET /api/trip-chat/list إلى نموذج القائمة الحالي */
+export function normalizeTripChatListRow(item) {
+  const tripId = normalizeTripId(item.trip_id ?? item.tripId ?? "");
+  const lastRaw = item.last_message ?? item.lastMessage ?? item.message ?? null;
+  const lastMessage = typeof lastRaw === "object" && lastRaw !== null
+    ? lastRaw
+    : { message: String(lastRaw ?? ""), type: "message" };
+
+  const createdAt = lastMessage.created_at ?? lastMessage.createdAt
+    ?? item.last_message_at ?? item.created_at ?? item.createdAt ?? null;
+
+  const messageCount = Number(item.messages_count ?? item.message_count ?? 0) || 0;
+  const conversationsCountRaw = item.conversations_count ?? item.chats_count ?? item.conversationsCount;
+  const conversationsCount = conversationsCountRaw != null && conversationsCountRaw !== ""
+    ? Number(conversationsCountRaw) || 0
+    : null;
+
+  const unreadCount = Number(item.unread_count ?? item.unreadCount ?? 0) || 0;
+
+  return {
+    tripId,
+    senderId: String(lastMessage.sender_id ?? lastMessage.senderId ?? item.sender_id ?? item.senderId ?? ""),
+    receiverId: String(lastMessage.receiver_id ?? lastMessage.receiverId ?? item.receiver_id ?? item.receiverId ?? ""),
+    senderName: lastMessage.sender_name ?? lastMessage.senderName ?? item.sender_name ?? item.senderName ?? "",
+    lastMessage,
+    createdAt,
+    time: item.time ?? "",
+    messageCount,
+    conversationsCount,
+    unreadCount,
+    trip: item.trip ?? null,
+  };
+}
+
+/** تحديث القائمة عند وصول رسالة Pusher (trip.message.sent) */
+export function upsertTripChatListFromMessage(rows, incoming, {
+  myId = "",
+  activeTripId = null,
+} = {}) {
+  const msg = normalizeChatMessage(incoming);
+  if (!msg) return Array.isArray(rows) ? rows : [];
+  const tripId = String(msg.trip_id ?? "");
+  if (!tripId) return Array.isArray(rows) ? rows : [];
+
+  const list = [...(Array.isArray(rows) ? rows : [])];
+  const idx = list.findIndex((r) => String(r.tripId) === tripId);
+  const fromMe = myId && String(msg.sender_id) === String(myId);
+  const bumpUnread = activeTripId != null && String(activeTripId) !== tripId && !fromMe;
+
+  if (idx >= 0) {
+    const prev = list[idx];
+    const next = {
+      ...prev,
+      lastMessage: msg,
+      createdAt: msg.created_at ?? prev.createdAt,
+      senderId: String(msg.sender_id ?? prev.senderId ?? ""),
+      receiverId: String(msg.receiver_id ?? prev.receiverId ?? ""),
+      unreadCount: bumpUnread ? (Number(prev.unreadCount) || 0) + 1 : prev.unreadCount,
+    };
+    list.splice(idx, 1);
+    list.unshift(next);
+    return list;
+  }
+
+  const row = normalizeTripChatListRow({
+    trip_id: tripId,
+    messages_count: 1,
+    last_message: msg,
+    unread_count: bumpUnread ? 1 : 0,
+  });
+  return [row, ...list];
+}
+
+/** يستخرج رسائل الرحلة من جسم الاستجابة (messages أو data) */
+export function parseTripChatMessagesResponse(json, tripId) {
+  const expectedTripId = normalizeTripId(tripId);
+  const raw = json?.messages ?? json?.data?.messages ?? json?.data ?? [];
+  const list = Array.isArray(raw) ? raw : [];
+  if (!expectedTripId) return list;
+  return list.filter((m) => {
+    const tid = m?.trip_id ?? m?.tripId;
+    if (tid == null || tid === "") return true;
+    return String(tid) === expectedTripId;
+  });
+}
+
+/** GET /api/trip-chat/list */
+export async function fetchTripChatsList(signal, { skipEnrich = false } = {}) {
+  const url = `${API_BASE}/trip-chat/list`;
+  logTripChat("list.request", { url, method: "GET" });
+  const res = await fetch(url, {
+    headers: await tripChatAuthHeaders(),
     signal,
   });
   const json = await parseJsonResponse(res);
   const list = Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []);
-  return list.map((item) => ({
-    tripId: item.trip_id ?? item.tripId,
-    senderId: item.sender_id ?? item.senderId ?? "",
-    receiverId: item.receiver_id ?? item.receiverId ?? "",
-    lastMessage: item.last_message ?? item.message ?? "",
-    createdAt: item.created_at ?? item.createdAt ?? null,
-    time: item.time ?? "",
-  }));
+  logTripChat("list.response", {
+    status: res.status,
+    ok: res.ok,
+    rowCount: list.length,
+    sample: list.slice(0, 3).map((row) => ({
+      trip_id: row.trip_id ?? row.tripId,
+      messages_count: row.messages_count,
+      last_message_id: row.last_message?.id,
+    })),
+  });
+
+  const rows = list
+    .map(normalizeTripChatListRow)
+    .filter((row) => row.tripId)
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+  if (!skipEnrich) {
+    await enrichTripChatListConversationCounts(rows, signal);
+  }
+  return rows;
+}
+
+export async function enrichTripChatListConversationCounts(rows, signal) {
+  const targets = rows.filter((r) => r.conversationsCount == null);
+  if (!targets.length) return rows;
+
+  let drivers = [];
+  try {
+    drivers = await fetchAllDrivers(signal);
+  } catch {
+    drivers = [];
+  }
+
+  const CONCURRENCY = 6;
+  for (let i = 0; i < targets.length; i += CONCURRENCY) {
+    const chunk = targets.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (row) => {
+        try {
+          const messages = await fetchTripChatMessages(row.tripId, signal);
+          const threads = enrichConversationThreads(
+            buildTripConversationThreads(messages, drivers, {
+              tripId: row.tripId,
+              tripDriver: row.trip?.driver,
+            }),
+            { trip: row.trip, drivers, messages },
+          );
+          row.conversationsCount = threads.length;
+          row.messageCount = messages.length;
+
+          if (messages.length > 0) {
+            const last = [...messages].sort(
+              (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
+            ).at(-1);
+            const preview = tripChatPreviewText(row.lastMessage);
+            if (!preview) {
+              row.lastMessage = last;
+              row.createdAt = last?.created_at ?? row.createdAt;
+              row.senderId = String(last?.sender_id ?? row.senderId ?? "");
+            }
+          }
+        } catch {
+          row.conversationsCount = row.conversationsCount ?? 0;
+        }
+      }),
+    );
+  }
+  return rows;
 }
 
 /** GET /api/trip-chat/{tripId} */
 export async function fetchTripChatMessages(tripId, signal) {
-  if (!tripId) return [];
-  const res = await fetch(`${API_BASE}/trip-chat/${tripId}`, {
-    headers: { Accept: "application/json" },
+  const normalizedId = normalizeTripId(tripId);
+  if (!normalizedId) return [];
+  const url = `${API_BASE}/trip-chat/${encodeURIComponent(normalizedId)}`;
+  logTripChat("messages.request", {
+    url,
+    method: "GET",
+    tripId: normalizedId,
+    tripIdType: typeof tripId,
+  });
+  const res = await fetch(url, {
+    headers: await tripChatAuthHeaders(),
     signal,
   });
   const json = await parseJsonResponse(res);
-  return Array.isArray(json?.messages) ? json.messages : [];
-}
-
-/**
- * الصور: تُرفع عبر driver-sale-chat (الـ API بيقبل jpg/png/...)
- * الصوت: الـ API بيرفضه — نضمّنه data URL جوّه رسالة الرحلة مباشرة
- */
-function collectAttachmentUrls(payload) {
-  const roots = [
-    payload,
-    payload?.data,
-    payload?.message,
-    payload?.data?.message,
-    payload?.attachments,
-    payload?.data?.attachments,
-  ];
-  const found = [];
-  roots.forEach((node) => {
-    if (node == null) return;
-    if (typeof node === "string" && (/^https?:\/\//i.test(node) || node.startsWith("/storage/") || node.startsWith("storage/"))) {
-      if (!found.includes(node)) found.push(node);
-      return;
-    }
-    messageAttachments(node).forEach((u) => {
-      if (u && !found.includes(u)) found.push(u);
-    });
+  const messages = parseTripChatMessagesResponse(json, normalizedId);
+  logTripChat("messages.response", {
+    status: res.status,
+    ok: res.ok,
+    tripId: normalizedId,
+    messageCount: messages.length,
+    keys: Object.keys(json || {}),
+    firstIds: messages.slice(0, 5).map((m) => ({
+      id: m.id,
+      trip_id: m.trip_id ?? m.tripId,
+      sender_id: m.sender_id,
+      receiver_id: m.receiver_id,
+    })),
   });
-  return found;
-}
-
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("فشل قراءة الملف"));
-    reader.readAsDataURL(file);
-  });
-}
-
-/** حد آمن تقريبًا لعمود TEXT (~65KB) بعد base64 */
-const MAX_INLINE_AUDIO_BYTES = 45_000;
-
-async function uploadImageFilesGetUrls({ senderId, receiverId, uploadReceiverIds = [], files }) {
-  if (!files.length) return [];
-
-  const receivers = [...new Set(
-    [...uploadReceiverIds, receiverId].map((id) => String(id || "").trim()).filter(Boolean),
-  )];
-
-  let lastError = null;
-
-  for (const rid of receivers) {
-    try {
-      const sent = await sendDriverSaleChatMessage({
-        senderId,
-        receiverId: rid,
-        message: "صورة",
-        attachments: files,
-      });
-
-      const fromResponse = collectAttachmentUrls(sent).map((u) => normalizeMediaUrl(u)).filter(Boolean);
-      if (fromResponse.length) return fromResponse;
-
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, 350 * attempt));
-        const msgs = await fetchDriverSaleConversation(rid, senderId);
-        for (let i = msgs.length - 1; i >= 0; i -= 1) {
-          const m = msgs[i];
-          if (String(m.sender_id) !== String(senderId)) continue;
-          const urls = messageAttachments(m).map((u) => normalizeMediaUrl(u)).filter(Boolean);
-          if (urls.length) return urls;
-        }
-      }
-    } catch (err) {
-      lastError = err;
-    }
-  }
-
-  // صور: بديل data URL لو الرفع فشل
-  const dataUrls = [];
-  for (const file of files) {
-    if (!file) continue;
-    if (file.size > 750_000) continue;
-    try {
-      const dataUrl = await fileToDataUrl(file);
-      if (dataUrl) dataUrls.push(dataUrl);
-    } catch {
-      /* ignore */
-    }
-  }
-  if (dataUrls.length) return dataUrls;
-  throw new Error(lastError?.message || "فشل رفع الصورة — جرّبي مرة أخرى");
-}
-
-async function resolveMediaUrls({ senderId, receiverId, uploadReceiverIds = [], files }) {
-  const prepared = [];
-  for (const file of files.slice(0, 3)) {
-    prepared.push(file?.type?.startsWith("image/") ? await compressImageFile(file) : file);
-  }
-
-  const urls = [];
-  const imageBatch = [];
-
-  for (const file of prepared) {
-    const isAudio = String(file?.type || "").startsWith("audio/");
-    if (isAudio) {
-      // السيرفر بيرفض مرفقات الصوت — نبعته جوّه الرسالة
-      if (file.size > MAX_INLINE_AUDIO_BYTES) {
-        throw new Error("التسجيل طويل جدًا — سجّلي أقل من ٢٠ ثانية");
-      }
-      urls.push(await fileToDataUrl(file));
-    } else {
-      imageBatch.push(file);
-      urls.push(null); // placeholder يُملأ بعد رفع الصور
-    }
-  }
-
-  if (imageBatch.length) {
-    const imageUrls = await uploadImageFilesGetUrls({
-      senderId,
-      receiverId,
-      uploadReceiverIds,
-      files: imageBatch,
-    });
-    let imgIdx = 0;
-    for (let i = 0; i < urls.length; i += 1) {
-      if (urls[i] == null) {
-        urls[i] = imageUrls[imgIdx] || "";
-        imgIdx += 1;
-      }
-    }
-  }
-
-  const cleaned = urls.filter(Boolean);
-  if (!cleaned.length) throw new Error("فشل تجهيز المرفق — جرّبي مرة أخرى");
-  return cleaned;
+  return messages;
 }
 
 /**
  * POST /api/trip-chat/send
- *
- * trip-chat ما بيحفظش attachments[] — عشان كده:
- * 1) نرفع الملف ونحصل على رابط تخزين (أو data URL)
- * 2) نبعت الرابط جوّه رسالة الرحلة عشان يظهر player صوت/صورة
+ * form-data: trip_id, sender_id, receiver_id, message, type, attachments[]
+ * الـ API بيحفظ المرفقات (صور/صوت) ويرجعها في attachments
  */
 export async function sendTripChatMessage({
   tripId,
@@ -357,76 +433,561 @@ export async function sendTripChatMessage({
   message,
   attachments = [],
   uploadReceiverId,
+  type,
 }) {
   const files = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
-  const text = String(message ?? "").replace(/\u200b/g, "").trim();
-
-  let mediaUrls = [];
-  if (files.length > 0) {
-    mediaUrls = await resolveMediaUrls({
-      senderId,
-      receiverId,
-      uploadReceiverIds: [uploadReceiverId, receiverId].filter(Boolean),
-      files,
-    });
-    if (mediaUrls.length === 0) {
-      throw new Error("فشل رفع الملف — جرّبي مرة أخرى");
+  const prepared = [];
+  for (const file of files.slice(0, 3)) {
+    if (file?.type?.startsWith("image/")) {
+      prepared.push(await compressImageFile(file));
+    } else if (isAudioFile(file)) {
+      prepared.push(await prepareAudioFileForUpload(file));
+    } else {
+      prepared.push(file);
     }
   }
 
-  // روابط الصوت تتعلّم بـ AUDIO: عشان تظهر كمشغّل حتى لو الامتداد مش واضح
-  const hasAudioFile = files.some((f) => String(f?.type || "").startsWith("audio/"));
-  const messageParts = [text];
-  mediaUrls.forEach((url, i) => {
-    const file = files[i];
-    const isAudio =
-      file?.type?.startsWith("audio/")
-      || isAudioAttachmentUrl(url)
-      || String(url).startsWith("data:audio/")
-      || (hasAudioFile && !isImageAttachmentUrl(url));
-    messageParts.push(isAudio ? `${AUDIO_MARK}${url}` : url);
-  });
-  const finalMessage = messageParts.filter(Boolean).join("\n").trim();
-  if (!finalMessage) {
+  const hasAudio = prepared.some((f) => isAudioFile(f));
+  const hasImage = prepared.some((f) => String(f?.type || "").startsWith("image/"));
+  const text = String(message ?? "").replace(/\u200b/g, "").trim()
+    || (hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : prepared.length ? "مرفق" : "");
+
+  const toId = String(uploadReceiverId || receiverId || "").trim();
+  if (!tripId || !senderId || !toId) {
+    throw new Error("بيانات الإرسال ناقصة");
+  }
+  if (!text && prepared.length === 0) {
     throw new Error("أدخل رسالة أو أرفق ملف");
   }
 
-  // form-data للرسائل الطويلة؛ لو فشل نجرب JSON
-  if (finalMessage.length > 2000 || mediaUrls.some((u) => String(u).startsWith("data:"))) {
-    const fd = new FormData();
-    fd.append("trip_id", String(tripId));
-    fd.append("sender_id", String(senderId ?? ""));
-    fd.append("receiver_id", String(receiverId ?? ""));
-    fd.append("message", finalMessage);
-    const formRes = await fetch(`${API_BASE}/trip-chat/send`, {
-      method: "POST",
-      headers: { Accept: "application/json" },
-      body: fd,
-    });
-    if (formRes.ok) return parseJsonResponse(formRes);
-    // لو فشل form-data، نكمل ونحاول JSON
-  }
+  const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
+
+  const fd = new FormData();
+  fd.append("trip_id", String(tripId));
+  fd.append("sender_id", String(senderId));
+  fd.append("receiver_id", toId);
+  fd.append("message", text || (hasAudio ? "تسجيل صوت" : "مرفق"));
+  fd.append("type", msgType);
+  prepared.forEach((file, i) => {
+    const name = isAudioFile(file) ? audioUploadFileName(file, i) : (file?.name || `file-${i + 1}`);
+    fd.append("attachments[]", file, name);
+  });
 
   const res = await fetch(`${API_BASE}/trip-chat/send`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      trip_id: Number(tripId) || tripId,
-      sender_id: senderId,
-      receiver_id: receiverId,
-      message: finalMessage,
-    }),
+    headers: await tripChatAuthHeaders(),
+    body: fd,
   });
   return parseJsonResponse(res);
 }
 
+/** معرفات السائق فقط (لتصفية الرسائل — بدون دمج كل المشاركين) */
+export function tripDriverSideIds(thread, resolve = () => null) {
+  const ids = new Set();
+  const add = (v) => {
+    const s = String(v ?? "").trim();
+    if (s) ids.add(s);
+  };
+  const d = thread?.driver;
+  if (d) {
+    add(d.id);
+    add(d.user_id);
+    add(d.firebase_uid);
+    add(d.uid);
+    add(getDriverChatUserId(d));
+  }
+  add(thread?.partnerChatId);
+  add(thread?.partnerId);
+  const key = String(thread?.key ?? "");
+  if (key.startsWith("chat:")) add(key.slice(5));
+  else if (key && !key.startsWith("trip-")) add(key);
+
+  [...ids].forEach((id) => {
+    const r = resolve(id);
+    if (r?.id) {
+      add(r.id);
+      add(getDriverChatUserId(r));
+    }
+  });
+  return ids;
+}
+
+/** معرفات المشاركين في محادثة سائق (للتوافق — تشمل كل ما في الـ thread) */
+export function tripThreadParticipantIds(thread) {
+  if (!thread) return new Set();
+  const ids = new Set(tripDriverSideIds(thread));
+  if (thread.participantIds) {
+    thread.participantIds.forEach((id) => {
+      const s = String(id ?? "").trim();
+      if (s) ids.add(s);
+    });
+  }
+  return ids;
+}
+
+function driverPartyFromMessage(message, staff, resolve) {
+  const sender = String(message?.sender_id ?? "").trim();
+  const receiver = String(message?.receiver_id ?? "").trim();
+  if (!sender || !receiver) return "";
+  if (sender === receiver) return sender;
+
+  const senderStaff = staff.has(sender);
+  const receiverStaff = staff.has(receiver);
+
+  if (senderStaff && !receiverStaff) return receiver;
+  if (receiverStaff && !senderStaff) return sender;
+
+  if (!senderStaff && !receiverStaff) {
+    const sd = resolve(sender);
+    const rd = resolve(receiver);
+    if (sd && !rd) return sender;
+    if (rd && !sd) return receiver;
+    return sender;
+  }
+  return "";
+}
+
+/** هل الرسالة تخص محادثة هذا السائق/الطرف فقط؟ */
+export function tripMessageMatchesThread(message, thread, { staff, resolve } = {}) {
+  const staffSet = staff instanceof Set ? staff : collectStaffChatIds({});
+  const resolveFn = typeof resolve === "function" ? resolve : () => null;
+  if (!thread || thread.isTripFallback) return Boolean(thread?.isTripFallback);
+
+  const party = driverPartyFromMessage(message, staffSet, resolveFn);
+  if (!party) return false;
+
+  const driverIds = tripDriverSideIds(thread, resolveFn);
+  if (driverIds.has(party)) return true;
+
+  const resolvedParty = resolveFn(party);
+  if (resolvedParty?.id) {
+    if (driverIds.has(String(resolvedParty.id))) return true;
+    const chatUid = getDriverChatUserId(resolvedParty);
+    if (chatUid && driverIds.has(chatUid)) return true;
+  }
+
+  if (resolvedParty?.id) {
+    for (const id of driverIds) {
+      const r = resolveFn(id);
+      if (r?.id && String(r.id) === String(resolvedParty.id)) return true;
+    }
+  }
+
+  return false;
+}
+
+function threadMatchesAssignedDriver(thread, tripDriver) {
+  if (!tripDriver?.id || !thread) return false;
+  const tripChatId = getDriverChatUserId(tripDriver);
+  const key = String(thread.key ?? "");
+  return String(tripDriver.id) === key
+    || tripChatId === key
+    || tripChatId === String(thread.partnerChatId ?? "")
+    || tripChatId === String(thread.partnerId ?? "");
+}
+
+function stubDriver(partnerChatId) {
+  const key = String(partnerChatId);
+  return {
+    id: key,
+    user_id: key,
+    name: "",
+    last_name: "",
+    phone: "",
+  };
+}
+
+function looksLikeOpaqueChatLabel(value) {
+  const t = String(value ?? "").trim();
+  if (!t) return false;
+  const digits = t.replace(/\D/g, "");
+  if (digits.length >= 10 && digits.length >= t.replace(/\s/g, "").length * 0.8) return true;
+  if (t.length >= 16 && /^[a-zA-Z0-9_-]+$/.test(t)) return true;
+  return false;
+}
+
+function buildDriverResolve(drivers = []) {
+  const byUid = new Map();
+  const byPhone = new Map();
+  (Array.isArray(drivers) ? drivers : []).forEach((d) => {
+    byUid.set(String(d.id), d);
+    const chatId = getDriverChatUserId(d);
+    if (chatId) byUid.set(String(chatId), d);
+    [d.user_id, d.firebase_uid, d.uid, d.fcm_token?.replace(/^web_/, "")].forEach((alt) => {
+      if (alt) byUid.set(String(alt), d);
+    });
+    const phone = normalizeChatPhone(d.phone);
+    if (phone.length >= 8) byPhone.set(phone, d);
+  });
+
+  const resolve = (id) => {
+    if (id == null || id === "") return null;
+    const key = String(id);
+    if (byUid.has(key)) return byUid.get(key);
+    const phone = normalizeChatPhone(key);
+    if (phone.length >= 8 && byPhone.has(phone)) return byPhone.get(phone);
+    return null;
+  };
+
+  return { byUid, byPhone, resolve };
+}
+
+/** اسم ظاهر للمستخدم — بدون معرّفات طويلة أو أرقام هاتف */
+export function formatDriverContactName(driver) {
+  if (!driver) return "";
+  let name = [driver.name, driver.last_name].filter(Boolean).join(" ").trim();
+  const alt = driver.full_name ?? driver.fullName ?? driver.driver_name ?? "";
+  if (!name && String(alt).trim()) name = String(alt).trim();
+  name = name.replace(/\s*\d{8,}\s*$/, "").trim();
+  if (name && !looksLikeOpaqueChatLabel(name)) return name;
+  return "";
+}
+
+export function formatDriverPhoneLabel(driver) {
+  const p = String(driver?.phone ?? "").trim();
+  if (!p || looksLikeOpaqueChatLabel(p)) return "";
+  return p;
+}
+
+export function humanThreadLabel(thread, tripDriver = null) {
+  const driver = thread?.driver ?? tripDriver;
+  const fromDriver = formatDriverContactName(driver);
+  if (fromDriver) return fromDriver;
+
+  let raw = String(thread?.name ?? "").trim();
+  raw = raw.replace(/\s*\d{8,}\s*$/, "").trim();
+  if (raw && raw !== "محادثة الرحلة" && !looksLikeOpaqueChatLabel(raw) && !raw.startsWith("سائق #")) {
+    return raw;
+  }
+
+  const fromTrip = tripDriver && threadMatchesAssignedDriver(thread, tripDriver)
+    ? formatDriverContactName(tripDriver)
+    : "";
+  if (fromTrip) return fromTrip;
+
+  const phone = formatDriverPhoneLabel(driver);
+  if (phone) return phone;
+
+  const chatId = String(thread?.partnerChatId || thread?.partnerId || "").trim();
+  if (chatId && looksLikeOpaqueChatLabel(chatId)) {
+    return `محادثة ·${chatId.slice(-4)}`;
+  }
+  return "محادثة";
+}
+
+function finalizeTripChatThreads(threads, resolve) {
+  const built = mergeConversationThreadsByDriver(threads, resolve);
+  return built.map((t) => ({
+    ...t,
+    key: t.driver?.id
+      && !String(t.driver.id).startsWith("trip-")
+      && !String(t.key).startsWith("chat:")
+      ? String(t.driver.id)
+      : t.key,
+    name: humanThreadLabel(t),
+  }));
+}
+
+function normalizeChatPhone(value) {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
+function mergeConversationThreadsByDriver(threads, resolve) {
+  const groups = new Map();
+
+  for (const thread of threads) {
+    let canonical = "";
+    for (const id of tripDriverSideIds(thread, resolve)) {
+      const d = resolve(id);
+      if (d?.id) {
+        canonical = `driver:${d.id}`;
+        break;
+      }
+    }
+    if (!canonical) {
+      const drv = thread.driver;
+      if (drv?.id && !String(drv.id).startsWith("trip-")) {
+        const d = resolve(String(drv.id)) || drv;
+        if (d?.id) canonical = `driver:${d.id}`;
+      }
+    }
+    if (!canonical) {
+      const partner = String(thread.partnerId ?? "");
+      const fromPartner = resolve(partner);
+      if (fromPartner?.id) canonical = `driver:${fromPartner.id}`;
+    }
+    if (!canonical) {
+      const phone = normalizeChatPhone(thread.phone || thread.driver?.phone);
+      if (phone.length >= 8) canonical = `phone:${phone}`;
+    }
+    if (!canonical) canonical = `key:${thread.key}`;
+
+    const prev = groups.get(canonical);
+    const participantIds = new Set(tripDriverSideIds(thread, resolve));
+    if (!prev) {
+      groups.set(canonical, {
+        ...thread,
+        participantIds,
+      });
+      continue;
+    }
+
+    tripDriverSideIds(thread, resolve).forEach((id) => prev.participantIds.add(id));
+    if (thread.partnerChatId) prev.partnerChatId = prev.partnerChatId || thread.partnerChatId;
+    const prevName = driverDisplayName(prev.driver, "");
+    const nextName = driverDisplayName(thread.driver, "");
+    if ((thread.lastAt || 0) >= (prev.lastAt || 0)) {
+      prev.lastMessage = thread.lastMessage ?? prev.lastMessage;
+      prev.lastAt = thread.lastAt;
+      prev.key = thread.key || prev.key;
+      prev.partnerId = thread.partnerId || prev.partnerId;
+      if (nextName && (!prevName || prevName.startsWith("سائق #"))) {
+        prev.driver = thread.driver;
+        prev.name = thread.name || nextName;
+      }
+      prev.phone = prev.phone || thread.phone;
+    } else if (nextName && (!prevName || prevName.startsWith("سائق #"))) {
+      prev.driver = thread.driver;
+      prev.name = thread.name || nextName;
+      prev.phone = prev.phone || thread.phone;
+    }
+    groups.set(canonical, prev);
+  }
+
+  return [...groups.values()]
+    .map((t) => ({
+      ...t,
+      key: t.driver?.id && !String(t.driver.id).startsWith("trip-") ? String(t.driver.id) : t.key,
+      name: humanThreadLabel(t),
+      participantIds: t.participantIds instanceof Set
+        ? t.participantIds
+        : new Set(tripDriverSideIds(t, resolve)),
+    }))
+    .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+}
+
+/** يبني قائمة محادثات السائقين من رسائل الرحلة */
+export function buildTripConversationThreads(messages = [], drivers = [], {
+  myId = "",
+  staffIds = null,
+  tripDriver = null,
+  tripDriverId = null,
+  tripId = null,
+} = {}) {
+  const staff = staffIds instanceof Set
+    ? staffIds
+    : collectStaffChatIds({ fallbackId: myId });
+
+  const { resolve } = buildDriverResolve(drivers);
+
+  const threads = new Map();
+  const tripParticipantIds = new Set();
+
+  const touchThread = (threadKey, driver, message, partnerChatId) => {
+    const key = String(threadKey);
+    const party = String(partnerChatId ?? "").trim();
+    const created = message?.created_at ? new Date(message.created_at).getTime() : 0;
+    const prev = threads.get(key);
+    const participantIds = new Set(prev?.participantIds ?? []);
+    const addSide = (id) => {
+      const s = String(id ?? "").trim();
+      if (!s) return;
+      participantIds.add(s);
+      const r = resolve(s);
+      if (r?.id) {
+        participantIds.add(String(r.id));
+        const cu = getDriverChatUserId(r);
+        if (cu) participantIds.add(cu);
+      }
+    };
+    addSide(party);
+    if (driver) {
+      addSide(driver.id);
+      addSide(getDriverChatUserId(driver));
+    }
+
+    const chatUserId = driver ? getDriverChatUserId(driver) || party : party;
+
+    if (!prev || created >= prev.lastAt) {
+      threads.set(key, {
+        key,
+        partnerChatId: party,
+        partnerId: chatUserId,
+        driver,
+        name: humanThreadLabel({ driver, name: driverDisplayName(driver, ""), partnerChatId: party }),
+        phone: driver?.phone || "",
+        lastMessage: message || prev?.lastMessage || null,
+        lastAt: Math.max(created, prev?.lastAt || 0),
+        participantIds,
+      });
+    } else if (prev) {
+      prev.participantIds = participantIds;
+      prev.partnerChatId = prev.partnerChatId || party;
+      threads.set(key, prev);
+    }
+  };
+
+  const list = Array.isArray(messages) ? messages : [];
+  list.forEach((m) => {
+    const sender = String(m?.sender_id ?? "");
+    const receiver = String(m?.receiver_id ?? "");
+    if (sender) tripParticipantIds.add(sender);
+    if (receiver) tripParticipantIds.add(receiver);
+
+    const party = driverPartyFromMessage(m, staff, resolve);
+    if (!party) return;
+
+    const driver = resolve(party);
+    const threadKey = driver?.id ? String(driver.id) : `chat:${party}`;
+    touchThread(threadKey, driver || stubDriver(party), m, party);
+  });
+
+  let built = finalizeTripChatThreads(
+    [...threads.values()],
+    resolve,
+  );
+
+  if (built.length === 0 && list.length > 0) {
+    const tripKey = tripId ? `trip-${normalizeTripId(tripId)}` : "trip-conversation";
+    const participantIds = new Set(tripParticipantIds);
+    const last = [...list].sort(
+      (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0),
+    )[0];
+    built = [{
+      key: tripKey,
+      partnerId: "",
+      driver: { id: tripKey, name: "محادثة الرحلة", phone: "" },
+      name: "محادثة الرحلة",
+      phone: "",
+      lastMessage: last,
+      lastAt: last?.created_at ? new Date(last.created_at).getTime() : Date.now(),
+      participantIds,
+      isTripFallback: true,
+    }];
+  }
+
+  logTripChat("threads.built", {
+    tripId: tripId ? normalizeTripId(tripId) : null,
+    messageCount: list.length,
+    threadCount: built.length,
+    threadKeys: built.map((t) => t.key),
+    staffIdSample: [...staff].slice(0, 5),
+  });
+  return built;
+}
+
+/** يملأ اسم السائق الحقيقي من بيانات الرحلة أو قائمة السائقين */
+export function enrichConversationThreads(threads = [], {
+  trip = null,
+  drivers = [],
+  messages = [],
+  staffIds = null,
+} = {}) {
+  const staff = staffIds instanceof Set ? staffIds : collectStaffChatIds({});
+  const tripDriver = trip?.driver ?? null;
+  const tripDriverLabel = tripDriver ? driverDisplayName(tripDriver, "") : "";
+
+  const byChatId = new Map();
+  (Array.isArray(drivers) ? drivers : []).forEach((d) => {
+    byChatId.set(String(d.id), d);
+    const chatId = getDriverChatUserId(d);
+    if (chatId) byChatId.set(String(chatId), d);
+    [d.user_id, d.firebase_uid, d.uid].forEach((alt) => {
+      if (alt) byChatId.set(String(alt), d);
+    });
+  });
+
+  const inferPartnerChatId = () => {
+    const counts = new Map();
+    (Array.isArray(messages) ? messages : []).forEach((m) => {
+      [m.sender_id, m.receiver_id].forEach((id) => {
+        const s = String(id ?? "").trim();
+        if (!s || staff.has(s)) return;
+        counts.set(s, (counts.get(s) || 0) + 1);
+      });
+    });
+    let best = "";
+    let bestN = 0;
+    counts.forEach((n, id) => {
+      if (n > bestN) {
+        bestN = n;
+        best = id;
+      }
+    });
+    return best;
+  };
+
+  const inferredId = inferPartnerChatId();
+  const inferredDriver = inferredId ? byChatId.get(inferredId) : null;
+  const list = Array.isArray(threads) ? threads : [];
+
+  const { resolve } = buildDriverResolve(drivers);
+
+  const mapped = list.map((thread) => {
+    const key = String(thread.key ?? "");
+    const partnerId = String(thread.partnerId ?? "");
+    let driver = thread.driver;
+
+    const fromList =
+      byChatId.get(key)
+      || byChatId.get(partnerId)
+      || resolve(key)
+      || resolve(partnerId)
+      || (inferredId && (key === inferredId || partnerId === inferredId) ? inferredDriver : null);
+
+    if (fromList) driver = fromList;
+
+    if (tripDriver) {
+      const tripChatId = getDriverChatUserId(tripDriver);
+      const matchesTripDriver =
+        String(tripDriver.id) === key
+        || tripChatId === key
+        || tripChatId === partnerId
+        || tripChatId === String(thread.partnerChatId ?? "");
+      if (matchesTripDriver) driver = tripDriver;
+    }
+
+    const pickName = (d) => {
+      const label = driverDisplayName(d, "");
+      return label && label !== "سائق" && !label.startsWith("سائق #") ? label : "";
+    };
+
+    const name = humanThreadLabel(
+      { ...thread, driver: driver || thread.driver, name: pickName(driver) || thread.name },
+      tripDriver,
+    );
+
+    return {
+      ...thread,
+      driver: driver || thread.driver,
+      name,
+      phone: driver?.phone || thread.phone || "",
+    };
+  });
+
+  return mergeConversationThreadsByDriver(mapped, resolve).map((t) => ({
+    ...t,
+    key: t.driver?.id
+      && !String(t.driver.id).startsWith("trip-")
+      && !String(t.key).startsWith("chat:")
+      ? String(t.driver.id)
+      : t.key,
+    name: humanThreadLabel(t, tripDriver),
+  }));
+}
+
 export function resolveDriverIdFromChat(chat, drivers = [], myId = "") {
   if (!chat) return "";
-  const driverIds = new Set(drivers.map((d) => String(d.id)));
+  const byUid = new Map();
+  drivers.forEach((d) => {
+    byUid.set(String(d.id), d);
+    const chatId = getDriverChatUserId(d);
+    if (chatId) byUid.set(String(chatId), d);
+  });
   const sender = String(chat.senderId ?? chat.sender_id ?? "");
   const receiver = String(chat.receiverId ?? chat.receiver_id ?? "");
-  if (driverIds.has(sender)) return sender;
-  if (driverIds.has(receiver)) return receiver;
+  if (byUid.has(sender)) return String(byUid.get(sender).id);
+  if (byUid.has(receiver)) return String(byUid.get(receiver).id);
   if (myId && sender && sender !== String(myId)) return sender;
   if (myId && receiver && receiver !== String(myId)) return receiver;
   return receiver || sender;
@@ -439,7 +1000,31 @@ export function formatChatTime(value) {
   return d.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
 }
 
+export function formatChatDateTime(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) {
+    return d.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString("ar-EG", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function driverDisplayName(driver, fallbackId = "") {
-  if (!driver) return fallbackId ? `سائق ${fallbackId}` : "سائق";
-  return [driver.name, driver.last_name].filter(Boolean).join(" ") || driver.name || `سائق ${driver.id}`;
+  if (!driver) {
+    return looksLikeOpaqueChatLabel(fallbackId) ? "" : (fallbackId ? String(fallbackId) : "");
+  }
+  const full = [driver.name, driver.last_name].filter(Boolean).join(" ").trim();
+  if (full) return full;
+  const alt = driver.full_name ?? driver.fullName ?? driver.driver_name ?? "";
+  if (String(alt).trim()) return String(alt).trim();
+  if (fallbackId && !looksLikeOpaqueChatLabel(fallbackId)) return String(fallbackId);
+  return "";
 }

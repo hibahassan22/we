@@ -96,7 +96,12 @@ export default function AppModal({
       <div
         className="absolute inset-0 bg-black/30 backdrop-blur-[2px] animate-modal-backdrop"
         aria-hidden="true"
-        onClick={() => allowBackdropClose && handleClose()}
+        onMouseDown={(e) => {
+          if (!allowBackdropClose) return;
+          e.preventDefault();
+          e.stopPropagation();
+          handleClose();
+        }}
       />
 
       <div

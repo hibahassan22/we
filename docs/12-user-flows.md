@@ -192,7 +192,7 @@ This document covers all major user interaction flows across the three roles: Ad
 1. From TripsListPage: user clicks payment icon on a trip card
 2. AddPaymentModal opens
 3. User fills: amount, transfer method, accounts, date, optional proof image
-4. POST /api/trips/{tripId}/add-payment
+4. POST /api/trips/{tripId}/add-paymenttest (form-data)
 5. On success: modal closes
 ```
 

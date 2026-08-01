@@ -16,8 +16,25 @@ import {
   formatGenderLabel,
 } from "../services/customerService.js";
 import { exportToExcel } from "../lib/exportExcel.js";
+import ExportColumnsModal from "./ExportColumnsModal.jsx";
 
 const API_BASE = "/api";
+
+const EXPORT_COLUMNS = [
+  { key: "name",        label: "الاسم" },
+  { key: "phone",       label: "رقم الهاتف" },
+  { key: "address",     label: "العنوان" },
+  { key: "gender",      label: "الجنس" },
+  { key: "nationality", label: "الجنسية" },
+  { key: "rating",      label: "التقييم" },
+  { key: "status",      label: "الحالة" },
+  { key: "trips_total", label: "إجمالي الرحلات" },
+  { key: "trips_active",    label: "رحلات نشطة" },
+  { key: "trips_completed", label: "رحلات مكتملة" },
+  { key: "trips_cancelled", label: "رحلات ملغاة" },
+];
+
+const CLIENTS_COL_LABEL = Object.fromEntries(EXPORT_COLUMNS.map((c) => [c.key, c.label]));
 
 // ======= Star Rating =======
 const StarRating = ({ value }) => (
@@ -393,6 +410,9 @@ export default function ClientsPage() {
   const canExport = can(PERMISSIONS.CLIENTS_EXPORT);
   const { searchQuery } = useGlobalSearch();
 
+  const [filterGender, setFilterGender] = useState("");
+  const [filterNationality, setFilterNationality] = useState("");
+
   const filteredClients = useMemo(
     () => filterByGlobalSearch(clients, searchQuery, (c) => [
       c.name,
@@ -401,7 +421,11 @@ export default function ClientsPage() {
       c.nationality,
       c.status,
       c.id,
-    ]),
+    ]).filter((c) => {
+      if (filterGender && formatGenderLabel(c.gender) !== filterGender) return false;
+      if (filterNationality && c.nationality !== filterNationality) return false;
+      return true;
+    }),
     [clients, searchQuery]
   );
 
@@ -591,25 +615,29 @@ export default function ClientsPage() {
     setDetailLoading(false);
   };
 
-  const handleExportClients = () => {
-    if (!filteredClients.length) {
-      toast.error("لا توجد بيانات للتصدير");
-      return;
-    }
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const handleExportClients = (keys) => {
+    if (!filteredClients.length) { toast.error("لا توجد بيانات للتصدير"); return; }
     try {
-      const rows = filteredClients.map((c) => ({
-        "الاسم": c.name || "—",
-        "رقم الهاتف": c.phone || "—",
-        "العنوان": c.address || "—",
-        "الجنس": formatGenderLabel(c.gender) || "—",
-        "الجنسية": c.nationality || "—",
-        "التقييم": c.rating ?? "—",
-        "الحالة": c.status || "—",
-        "إجمالي الرحلات": c.trips?.total ?? 0,
-        "رحلات نشطة": c.trips?.active ?? 0,
-        "رحلات مكتملة": c.trips?.completed ?? 0,
-        "رحلات ملغاة": c.trips?.cancelled ?? 0,
-      }));
+      const rows = filteredClients.map((c) => {
+        const full = {
+          name: c.name || "—",
+          phone: c.phone || "—",
+          address: c.address || "—",
+          gender: formatGenderLabel(c.gender) || "—",
+          nationality: c.nationality || "—",
+          rating: c.rating ?? "—",
+          status: c.status || "—",
+          trips_total: c.trips?.total ?? 0,
+          trips_active: c.trips?.active ?? 0,
+          trips_completed: c.trips?.completed ?? 0,
+          trips_cancelled: c.trips?.cancelled ?? 0,
+        };
+        const row = {};
+        for (const k of keys) row[CLIENTS_COL_LABEL[k] ?? k] = full[k] ?? "";
+        return row;
+      });
       exportToExcel(rows, "قائمة_العملاء", "العملاء");
       toast.success("تم تصدير البيانات بنجاح");
     } catch (err) {
@@ -639,13 +667,38 @@ export default function ClientsPage() {
         {canExport && (
           <button
             type="button"
-            onClick={handleExportClients}
+            onClick={() => setExportOpen(true)}
             disabled={loading || !filteredClients.length}
-            className="shrink-0 px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex items-center gap-1.5 shrink-0 px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            تصدير
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            تصدير Excel
           </button>
         )}
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={filterGender}
+            onChange={(e) => setFilterGender(e.target.value)}
+            className="h-9 border border-gray-200 rounded-xl px-3 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none"
+          >
+            <option value="">جميع الأجناس</option>
+            <option value="ذكر">ذكر</option>
+            <option value="أنثى">أنثى</option>
+          </select>
+          <select
+            value={filterNationality}
+            onChange={(e) => setFilterNationality(e.target.value)}
+            className="h-9 border border-gray-200 rounded-xl px-3 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none"
+          >
+            <option value="">جميع الجنسيات</option>
+            {[...new Set(clients.map((c) => c.nationality).filter(Boolean))].sort().map((n) => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Banner */}
@@ -822,6 +875,13 @@ export default function ClientsPage() {
         variant="danger"
       />
 
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={EXPORT_COLUMNS}
+        onExport={handleExportClients}
+        title="تصدير قائمة العملاء"
+      />
     </div>
   );
 }

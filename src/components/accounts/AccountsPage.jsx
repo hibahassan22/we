@@ -8,7 +8,8 @@ import {
   buildEmployeeFinance,
 } from "../../services/accountsService";
 import { fetchApprovedPayments, normalizeApprovedPayment } from "../../services/paymentRequestService.js";
-import { fetchAllRefunds } from "../../services/refundService";
+import { fetchAllRefunds, fetchApprovedRefundDrivers } from "../../services/refundService";
+import { refundMethodLabel } from "../../lib/refundMethods.js";
 import RefundHandleModal from "../approvals/RefundHandleModal";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import { useToast } from "../../lib/toast.jsx";
@@ -273,12 +274,37 @@ function AccountsTab({ accounts, loading }) {
 
 function RefundsTab({ refunds, loading, onRefresh }) {
   const [modal, setModal] = useState(null);
+  const [approved, setApproved] = useState([]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchApprovedRefundDrivers(ctrl.signal)
+      .then(setApproved)
+      .catch(() => setApproved([]));
+    return () => ctrl.abort();
+  }, [refunds.length]);
 
   if (loading) return <LoadingBlock />;
-  if (!refunds.length) return <EmptyBlock text="لا توجد طلبات استرداد" />;
 
   return (
     <>
+      {approved.length > 0 && (
+        <div className="mb-6 space-y-2">
+          <h3 className="text-sm font-bold text-[#c9a84c] text-right">استردادات معتمدة (سائق آخر)</h3>
+          {approved.map((r) => (
+            <div key={`${r.requestId}-${r.tripId}`} className="bg-emerald-50/60 border border-emerald-100 rounded-2xl p-4 text-right">
+              <p className="text-sm font-bold text-gray-800">رحلة #{r.tripId}</p>
+              <p className="text-xs text-gray-600 mt-1">
+                {r.driverName} — {fmtMoney(r.refundAmount)} ر.س — {refundMethodLabel(r.refundMethod)}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {!refunds.length ? (
+        <EmptyBlock text="لا توجد طلبات استرداد معلقة" />
+      ) : (
       <div className="space-y-3">
         {refunds.map((r) => {
           const status = String(r.status ?? "pending").toLowerCase();
@@ -308,6 +334,7 @@ function RefundsTab({ refunds, loading, onRefresh }) {
           );
         })}
       </div>
+      )}
       <RefundHandleModal
         isOpen={!!modal}
         onClose={() => setModal(null)}

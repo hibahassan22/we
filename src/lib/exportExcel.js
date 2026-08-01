@@ -5,6 +5,7 @@ const OFFERED_STATUS_LABELS = {
   offered: "معروضة",
   completed: "تم",
   cancelled: "ملغية",
+  cancel: "كنسل",
 };
 
 function cell(value) {

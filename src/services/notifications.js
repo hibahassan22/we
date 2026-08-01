@@ -215,6 +215,12 @@ export async function markAllAsRead() {
   await Promise.all(updates);
 }
 
+function isFirestorePermissionError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  const code = String(err?.code ?? "");
+  return /permission/i.test(msg) || code === "permission-denied";
+}
+
 export function subscribeNotifications(callback) {
   const q = query(collection(db, COL), orderBy("createdAt", "desc"));
   return onSnapshot(
@@ -225,7 +231,11 @@ export function subscribeNotifications(callback) {
         .filter(isSystemBellItem);
       callback(items);
     },
-    (err) => console.error("[Notifications] listener:", err.message)
+    (err) => {
+      if (!isFirestorePermissionError(err)) {
+        console.error("[Notifications] listener:", err.message);
+      }
+    },
   );
 }
 
@@ -273,6 +283,8 @@ export async function syncBackendNotifications() {
       console.log("[Notifications] Synced", writes.length, "system items");
     }
   } catch (e) {
-    console.warn("[Sync failed]", e.message);
+    if (!isFirestorePermissionError(e)) {
+      console.warn("[Sync failed]", e.message);
+    }
   }
 }

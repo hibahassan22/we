@@ -1,4 +1,10 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
+import { resolveChatMessageType } from "../lib/chatMessageType.js";
+import {
+  isAudioFile,
+  prepareAudioFileForUpload,
+  audioUploadFileName,
+} from "../lib/chatAudioUpload.js";
 
 // رابط مطلق — على السيرفر مفيش Vite proxy زي المحلي
 const API_BASE = "https://drivo1.elmoroj.com/api";
@@ -53,9 +59,9 @@ export async function fetchAllDrivers(signal) {
   return json?.data ?? json?.drivers ?? [];
 }
 
-/** GET /api/driver-sale-chats */
+/** GET /api/driver-sale-chat/last-chats */
 export async function fetchDriverSaleChats(signal) {
-  const res = await fetch(`${API_BASE}/driver-sale-chats`, {
+  const res = await fetch(`${API_BASE}/driver-sale-chat/last-chats`, {
     headers: { Accept: "application/json" },
     signal,
   });
@@ -103,19 +109,44 @@ function sortMessages(messages) {
   );
 }
 
-/** POST /api/driver-sale-chat/send — يدعم المرفقات (صور) عبر form-data */
-export async function sendDriverSaleChatMessage({ senderId, receiverId, message, attachments = [] }) {
+/** POST /api/driver-sale-chat/send — يدعم المرفقات (صور/صوت) عبر form-data */
+export async function sendDriverSaleChatMessage({
+  senderId,
+  receiverId,
+  message,
+  attachments = [],
+  tripId,
+  type,
+}) {
   const files = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+  const prepared = [];
+  for (const file of files.slice(0, 3)) {
+    if (isAudioFile(file)) {
+      prepared.push(await prepareAudioFileForUpload(file));
+    } else {
+      prepared.push(file);
+    }
+  }
+  const hasAudio = prepared.some((f) => isAudioFile(f));
+  const hasImage = prepared.some((f) => String(f?.type || "").startsWith("image/"));
   // العمود message NOT NULL في الـ DB — لازم نص ظاهر مش فاضي/مسافة صفرية
-  const text = String(message ?? "").replace(/\u200b/g, "").trim() || (files.length ? "صورة" : "");
+  const fallback = hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : "مرفق";
+  const text = String(message ?? "").replace(/\u200b/g, "").trim() || (prepared.length ? fallback : "");
+  const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
 
-  if (files.length > 0) {
+  if (prepared.length > 0) {
     const fd = new FormData();
     fd.append("sender_id", String(senderId ?? ""));
     fd.append("receiver_id", String(receiverId ?? ""));
     fd.append("message", text);
-    files.forEach((file, i) => {
-      const name = file?.name || `image-${i + 1}.jpg`;
+    fd.append("type", msgType);
+    if (tripId != null && tripId !== "") {
+      fd.append("trip_id", String(tripId));
+    }
+    prepared.forEach((file, i) => {
+      const name = isAudioFile(file)
+        ? audioUploadFileName(file, i)
+        : (file?.name || `image-${i + 1}.jpg`);
       fd.append("attachments[]", file, name);
     });
     const res = await fetch(`${API_BASE}/driver-sale-chat/send`, {
@@ -127,17 +158,23 @@ export async function sendDriverSaleChatMessage({ senderId, receiverId, message,
   }
 
   if (!text) {
-    throw new Error("أدخل رسالة أو أرفق صورة");
+    throw new Error("أدخل رسالة أو أرفق ملف");
+  }
+
+  const body = {
+    sender_id: senderId,
+    receiver_id: receiverId,
+    message: text,
+    type: msgType,
+  };
+  if (tripId != null && tripId !== "") {
+    body.trip_id = Number(tripId) || tripId;
   }
 
   const res = await fetch(`${API_BASE}/driver-sale-chat/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      sender_id: senderId,
-      receiver_id: receiverId,
-      message: text,
-    }),
+    body: JSON.stringify(body),
   });
   return parseJsonResponse(res);
 }

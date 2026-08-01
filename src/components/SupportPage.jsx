@@ -16,8 +16,11 @@ import {
   tripChatDisplayText,
   tripChatPreviewText,
   tripMessageImages,
+  upsertTripChatListFromMessage,
 } from "../services/tripChatService.js";
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
+import { appendUniqueMessage } from "../lib/chatRealtime.js";
+import { useTripChatRealtime, useTripChatListRealtime } from "../hooks/useChatRealtime.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -426,15 +429,26 @@ export default function SupportPage() {
     loadMessages(selectedTripId);
   }, [activeTab, selectedTripId, loadMessages]);
 
-  useEffect(() => {
-    if (activeTab !== "live" || !selectedTripId) return undefined;
-    const timer = setInterval(() => {
-      fetchTripChatMessages(selectedTripId)
-        .then(setMessages)
-        .catch(() => {});
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [activeTab, selectedTripId]);
+  useTripChatRealtime(
+    selectedTripId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+    }, []),
+    activeTab === "live" && Boolean(selectedTripId),
+  );
+
+  const chatTripIds = useMemo(() => chats.map((c) => c.tripId), [chats]);
+
+  useTripChatListRealtime(
+    chatTripIds,
+    useCallback((incoming) => {
+      setChats((prev) => upsertTripChatListFromMessage(prev, incoming, {
+        myId,
+        activeTripId: activeTab === "live" ? selectedTripId : null,
+      }));
+    }, [myId, activeTab, selectedTripId]),
+    activeTab === "live" && chatTripIds.length > 0,
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -453,15 +467,20 @@ export default function SupportPage() {
 
     setSending(true);
     try {
-      await sendTripChatMessage({
+      const res = await sendTripChatMessage({
         tripId: selectedTripId,
         senderId: myId,
         receiverId,
         message: msgText.trim(),
       });
       setMsgText("");
-      const list = await fetchTripChatMessages(selectedTripId);
-      setMessages(list);
+      const newMsg = res?.data;
+      if (newMsg) {
+        setMessages((prev) => appendUniqueMessage(prev, newMsg));
+      } else {
+        const list = await fetchTripChatMessages(selectedTripId);
+        setMessages(list);
+      }
       loadChats();
     } catch (err) {
       toast.error(err.message || "فشل إرسال الرسالة");

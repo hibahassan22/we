@@ -6,8 +6,55 @@ import { fetchAllDrivers } from "../../services/driverSaleChatService.js";
 import { getDriverBankingData } from "../../lib/driverBanking.js";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import { useToast } from "../../lib/toast.jsx";
+import ExportColumnsModal from "../ExportColumnsModal.jsx";
+import ColVisibilityToggle from "../ui/ColVisibilityToggle.jsx";
 
 const ITEMS_PER_PAGE = 8;
+
+const EXPORT_COLUMNS = [
+  { key: "driverName",      label: "اسم السائق" },
+  { key: "driverPhone",     label: "رقم السائق" },
+  { key: "customerName",    label: "اسم العميل" },
+  { key: "customerPhone",   label: "رقم العميل" },
+  { key: "route",           label: "المسار" },
+  { key: "employee",        label: "الموظفة" },
+  { key: "amount",          label: "المبلغ (ر.س)" },
+  { key: "net",             label: "الصافي (ر.س)" },
+  { key: "returnValue",     label: "قيمة المرتجع (ر.س)" },
+  { key: "commission",      label: "العمولة (ر.س)" },
+  { key: "brokerCommission",label: "عمولة الوسيط (ر.س)" },
+  { key: "paid",            label: "مدفوع (ر.س)" },
+  { key: "remaining",       label: "متبقي (ر.س)" },
+  { key: "status",          label: "الحالة" },
+  { key: "approvedBy",      label: "اعتمد الدفعة" },
+  { key: "accountOwner",    label: "صاحب الحساب" },
+  { key: "bankName",        label: "البنك" },
+  { key: "accountNumber",   label: "رقم الحساب" },
+  { key: "date",            label: "التاريخ" },
+];
+
+const ACCOUNTS_COL_LABEL = Object.fromEntries(EXPORT_COLUMNS.map((c) => [c.key, c.label]));
+
+// أعمدة الجدول المرئية (مستقلة عن أعمدة التصدير)
+const TABLE_COLUMNS = [
+  { key: "driverName",      label: "اسم السائق" },
+  { key: "driverPhone",     label: "رقم السائق" },
+  { key: "customerName",    label: "اسم العميل" },
+  { key: "customerPhone",   label: "رقم العميل" },
+  { key: "route",           label: "المسار" },
+  { key: "employee",        label: "الموظفة" },
+  { key: "net",             label: "الصافي" },
+  { key: "returnValue",     label: "قيمة المرتجع" },
+  { key: "commission",      label: "العمولة" },
+  { key: "paid",            label: "مدفوع" },
+  { key: "remaining",       label: "متبقي" },
+  { key: "brokerCommission",label: "عمولة وسيط" },
+  { key: "status",          label: "الحالة" },
+  { key: "accountOwner",    label: "صاحب الحساب" },
+  { key: "bankName",        label: "البنك" },
+  { key: "accountNumber",   label: "رقم الحساب" },
+  { key: "date",            label: "التاريخ" },
+];
 const EMPLOYEES = ["سارة خالد", "نورة العتيبي", "ريم الشمري", "هند القحطاني"];
 const APPROVERS = ["م. أحمد السالم", "أ. خالد المطيري", "م. فهد العنزي", "أ. سعد الدوسري"];
 const CITIES = ["الرياض", "جدة", "الدمام", "مكة", "المدينة", "الخبر", "أبها", "الطائف"];
@@ -370,6 +417,16 @@ export default function DriverAccountsPage() {
   const [period, setPeriod] = useState("month");
   const [selectedDriver, setSelectedDriver] = useState(null);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterEmployee, setFilterEmployee] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState(new Set());
+  const toggleCol = (key) => setHiddenCols((prev) => {
+    const next = new Set(prev);
+    next.has(key) ? next.delete(key) : next.add(key);
+    return next;
+  });
+  const visibleCols = TABLE_COLUMNS.filter((c) => !hiddenCols.has(c.key));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -407,7 +464,12 @@ export default function DriverAccountsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, period]);
+  }, [searchQuery, period, filterStatus, filterEmployee]);
+
+  const employeeOptions = useMemo(
+    () => [...new Set(rows.map((r) => r.employee).filter(Boolean))].sort(),
+    [rows]
+  );
 
   const filteredRows = useMemo(() => {
     const now = new Date();
@@ -436,8 +498,12 @@ export default function DriverAccountsPage() {
       row.bankName,
       row.accountOwner,
       row.accountNumber,
-    ]);
-  }, [rows, searchQuery, period]);
+    ]).filter((row) => {
+      if (filterStatus && row.status !== filterStatus) return false;
+      if (filterEmployee && row.employee !== filterEmployee) return false;
+      return true;
+    });
+  }, [rows, searchQuery, period, filterStatus, filterEmployee]);
 
   const summary = useMemo(() => {
     const totalDebt = filteredRows.reduce((sum, row) => {
@@ -455,36 +521,36 @@ export default function DriverAccountsPage() {
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / ITEMS_PER_PAGE));
   const paginated = filteredRows.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
 
-  const handleExport = () => {
-    if (!filteredRows.length) {
-      toast.error("لا توجد بيانات للتصدير");
-      return;
-    }
+  const handleExport = (keys) => {
+    if (!filteredRows.length) { toast.error("لا توجد بيانات للتصدير"); return; }
     try {
-      exportToExcel(
-        filteredRows.map((row) => ({
-          "اسم السائق": row.driverName,
-          "رقم السائق": row.driverPhone,
-          "اسم العميل": row.customerName,
-          "رقم العميل": row.customerPhone,
-          "المسار": row.route,
-          "الموظفة": row.employee,
-          "الصافي": row.net,
-          "قيمة المرتجع": row.returnValue,
-          "العمولة": row.commission,
-          "مدفوع": row.paid,
-          "متبقي": row.remaining,
-          "عمولة وسيط": row.brokerCommission,
-          "الحالة": row.status,
-          "اعتمد الدفعة": row.status === "تم التحصيل" ? row.approvedBy : "—",
-          "صاحب الحساب": row.accountOwner,
-          "البنك": row.bankName,
-          "رقم الحساب": row.accountNumber,
-          "التاريخ": fmtDate(row.date),
-        })),
-        "حسابات_السائقين",
-        "حسابات السائقين",
-      );
+      const exportRows = filteredRows.map((row) => {
+        const full = {
+          driverName: row.driverName,
+          driverPhone: row.driverPhone,
+          customerName: row.customerName,
+          customerPhone: row.customerPhone,
+          route: row.route,
+          employee: row.employee,
+          amount: row.amount,
+          net: row.net,
+          returnValue: row.returnValue,
+          commission: row.commission,
+          brokerCommission: row.brokerCommission,
+          paid: row.paid,
+          remaining: row.remaining,
+          status: row.status,
+          approvedBy: row.status === "تم التحصيل" ? row.approvedBy : "—",
+          accountOwner: row.accountOwner,
+          bankName: row.bankName,
+          accountNumber: row.accountNumber,
+          date: fmtDate(row.date),
+        };
+        const out = {};
+        for (const k of keys) out[ACCOUNTS_COL_LABEL[k] ?? k] = full[k] ?? "";
+        return out;
+      });
+      exportToExcel(exportRows, "حسابات_السائقين", "حسابات السائقين");
       toast.success("تم تصدير البيانات بنجاح");
     } catch (err) {
       toast.error(err.message || "فشل التصدير");
@@ -508,11 +574,15 @@ export default function DriverAccountsPage() {
         </div>
         <button
           type="button"
-          onClick={handleExport}
+          onClick={() => setExportOpen(true)}
           disabled={loading || !filteredRows.length}
-          className="shrink-0 px-4 py-2 bg-[#4a4644] hover:bg-black rounded-xl text-sm font-bold text-white disabled:opacity-50"
+          className="flex items-center gap-1.5 shrink-0 px-4 py-2 bg-[#4a4644] hover:bg-black rounded-xl text-sm font-bold text-white disabled:opacity-50"
         >
-          تصدير البيانات
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          تصدير Excel
         </button>
       </div>
 
@@ -525,11 +595,16 @@ export default function DriverAccountsPage() {
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="px-4 sm:px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h2 className="text-sm font-bold text-gray-800">سجل العمليات التفصيلي</h2>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ColVisibilityToggle
+              columns={TABLE_COLUMNS}
+              hidden={hiddenCols}
+              onToggle={toggleCol}
+            />
             {[
               { id: "today", label: "اليوم" },
               { id: "month", label: "هذا الشهر" },
-              { id: "all", label: "تصفية متقدمة" },
+              { id: "all", label: "الكل" },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -547,6 +622,46 @@ export default function DriverAccountsPage() {
           </div>
         </div>
 
+        {/* Filter bar */}
+        <div className="px-4 sm:px-5 py-3 border-b border-gray-100 flex flex-wrap items-end gap-3">
+          {/* حالة التحصيل */}
+          <div className="flex flex-col gap-1.5 min-w-[140px] flex-1">
+            <label className="text-xs text-gray-500 font-semibold">حالة التحصيل</label>
+            <div className="relative">
+              <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}
+                className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                <option value="تم التحصيل">تم التحصيل</option>
+                <option value="لم يتم">لم يتم</option>
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {/* الموظفة */}
+          <div className="flex flex-col gap-1.5 min-w-[150px] flex-1">
+            <label className="text-xs text-gray-500 font-semibold">الموظفة</label>
+            <div className="relative">
+              <select value={filterEmployee} onChange={(e) => setFilterEmployee(e.target.value)}
+                className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                {employeeOptions.map((e) => <option key={e} value={e}>{e}</option>)}
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {(filterStatus || filterEmployee) && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs text-transparent select-none">.</label>
+              <button type="button" onClick={() => { setFilterStatus(""); setFilterEmployee(""); }}
+                className="h-9 px-4 rounded-xl border border-red-200 text-red-500 text-xs font-bold hover:bg-red-50 transition-colors">مسح</button>
+            </div>
+          )}
+        </div>
+
         {loading ? (
           <div className="flex justify-center py-16">
             <div className="w-10 h-10 border-4 border-[#c9a84c] border-t-transparent rounded-full animate-spin" />
@@ -555,74 +670,91 @@ export default function DriverAccountsPage() {
           <p className="text-center text-gray-400 text-sm py-16">لا توجد عمليات</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-right min-w-[1200px]">
+            <table className="w-full text-sm text-right" style={{ minWidth: `${visibleCols.length * 110}px` }}>
+              <colgroup>
+                {TABLE_COLUMNS.map((col) => (
+                  <col
+                    key={col.key}
+                    style={hiddenCols.has(col.key) ? { visibility: "collapse" } : {}}
+                  />
+                ))}
+              </colgroup>
               <thead>
                 <tr className="bg-[#f9f6f0] border-b border-gray-100">
-                  {[
-                    "اسم السائق",
-                    "رقم السائق",
-                    "اسم العميل",
-                    "رقم العميل",
-                    "المسار",
-                    "الموظفة",
-                    "الصافي",
-                    "قيمة المرتجع",
-                    "العمولة",
-                    "مدفوع",
-                    "متبقي",
-                    "عمولة وسيط",
-                    "الحالة",
-                    "صاحب الحساب",
-                    "البنك",
-                    "رقم الحساب",
-                    "التاريخ",
-                  ].map((h) => (
-                    <th key={h} className="px-3 py-3 text-[11px] font-semibold text-gray-500 whitespace-nowrap">{h}</th>
+                  {TABLE_COLUMNS.map((col) => (
+                    <th key={col.key} className="px-3 py-3 text-[11px] font-semibold text-gray-500 whitespace-nowrap">
+                      {col.label}
+                    </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {paginated.map((row) => (
                   <tr key={row.id} className="border-b border-gray-50 hover:bg-gray-50/60 transition-colors">
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <button type="button" onClick={() => setSelectedDriver(row)} className="font-medium text-[#c9a84c] hover:underline">
-                        {row.driverName}
-                      </button>
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap" dir="ltr">
-                      <button type="button" onClick={() => setSelectedDriver(row)} className="text-[#c9a84c] hover:underline">
-                        {row.driverPhone}
-                      </button>
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <button type="button" onClick={() => setSelectedCustomer(row)} className="font-medium text-[#c9a84c] hover:underline">
-                        {row.customerName}
-                      </button>
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap" dir="ltr">
-                      <button type="button" onClick={() => setSelectedCustomer(row)} className="text-[#c9a84c] hover:underline">
-                        {row.customerPhone}
-                      </button>
-                    </td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{row.route}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{row.employee}</td>
-                    <td className="px-3 py-3 font-semibold text-gray-800 whitespace-nowrap">{fmtMoney(row.net)}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.returnValue)}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.commission)}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.paid)}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.remaining)}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.brokerCommission)}</td>
-                    <td className="px-3 py-3">
-                      <span className={`text-[10px] px-2 py-1 rounded-lg font-bold ${
-                        row.status === "تم التحصيل" ? "bg-green-50 text-green-600" : "bg-red-50 text-red-600"
-                      }`}>
-                        {row.status}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{row.accountOwner}</td>
-                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">{row.bankName}</td>
-                    <td className="px-3 py-3 text-gray-500 whitespace-nowrap" dir="ltr">{row.accountNumber}</td>
-                    <td className="px-3 py-3 text-gray-500 whitespace-nowrap">{fmtDate(row.date)}</td>
+                    {TABLE_COLUMNS.map((col) => {
+                      switch (col.key) {
+                        case "driverName":
+                          return (
+                            <td key={col.key} className="px-3 py-3 whitespace-nowrap">
+                              <button type="button" onClick={() => setSelectedDriver(row)} className="font-medium text-[#c9a84c] hover:underline">
+                                {row.driverName}
+                              </button>
+                            </td>
+                          );
+                        case "driverPhone":
+                          return (
+                            <td key={col.key} className="px-3 py-3 whitespace-nowrap" dir="ltr">
+                              <button type="button" onClick={() => setSelectedDriver(row)} className="text-[#c9a84c] hover:underline">
+                                {row.driverPhone}
+                              </button>
+                            </td>
+                          );
+                        case "customerName":
+                          return (
+                            <td key={col.key} className="px-3 py-3 whitespace-nowrap">
+                              <button type="button" onClick={() => setSelectedCustomer(row)} className="font-medium text-[#c9a84c] hover:underline">
+                                {row.customerName}
+                              </button>
+                            </td>
+                          );
+                        case "customerPhone":
+                          return (
+                            <td key={col.key} className="px-3 py-3 whitespace-nowrap" dir="ltr">
+                              <button type="button" onClick={() => setSelectedCustomer(row)} className="text-[#c9a84c] hover:underline">
+                                {row.customerPhone}
+                              </button>
+                            </td>
+                          );
+                        case "net":
+                          return <td key={col.key} className="px-3 py-3 font-semibold text-gray-800 whitespace-nowrap">{fmtMoney(row.net)}</td>;
+                        case "returnValue":
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.returnValue)}</td>;
+                        case "commission":
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.commission)}</td>;
+                        case "paid":
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.paid)}</td>;
+                        case "remaining":
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.remaining)}</td>;
+                        case "brokerCommission":
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{fmtMoney(row.brokerCommission)}</td>;
+                        case "status":
+                          return (
+                            <td key={col.key} className="px-3 py-3">
+                              <span className={`text-[10px] px-2 py-1 rounded-lg font-bold ${
+                                row.status === "تم التحصيل" ? "bg-green-50 text-green-600" : "bg-red-50 text-red-600"
+                              }`}>
+                                {row.status}
+                              </span>
+                            </td>
+                          );
+                        case "accountNumber":
+                          return <td key={col.key} className="px-3 py-3 text-gray-500 whitespace-nowrap" dir="ltr">{row.accountNumber}</td>;
+                        case "date":
+                          return <td key={col.key} className="px-3 py-3 text-gray-500 whitespace-nowrap">{fmtDate(row.date)}</td>;
+                        default:
+                          return <td key={col.key} className="px-3 py-3 text-gray-600 whitespace-nowrap">{row[col.key] ?? "—"}</td>;
+                      }
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -663,6 +795,14 @@ export default function DriverAccountsPage() {
           </div>
         )}
       </div>
+
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={EXPORT_COLUMNS}
+        onExport={handleExport}
+        title="تصدير حسابات السائقين"
+      />
     </div>
   );
 }

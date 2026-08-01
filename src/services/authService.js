@@ -258,5 +258,6 @@ export async function fetchUserProfile(uid) {
 }
 
 export async function getIdToken() {
-  return getSession()?.token ?? null;
+  const session = getSession();
+  return session?.token ?? session?.sale?.token ?? null;
 }

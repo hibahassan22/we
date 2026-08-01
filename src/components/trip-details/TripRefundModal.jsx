@@ -2,34 +2,14 @@ import { useEffect, useState } from "react";
 import { Wallet, Landmark, Users } from "lucide-react";
 import { useToast } from "../../lib/toast";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "../ui/AppModal";
-import { createTripRefundRequest } from "../../services/refundService";
+import { REFUND_METHOD_API, REFUND_METHOD_OPTIONS } from "../../lib/refundMethods.js";
+import { fetchApprovedRefundDrivers, processRefund } from "../../services/refundService";
 
-const REFUND_METHODS = [
-  {
-    key: "تحويل من حسابنا",
-    label: "تحويل من حسابنا",
-    desc: "استرداد المبلغ من حساب الشركة",
-    icon: Landmark,
-    color: "text-blue-500",
-    bg: "bg-blue-50",
-  },
-  {
-    key: "إرجاع إلى المحفظة",
-    label: "إرجاع إلى المحفظة",
-    desc: "إضافة المبلغ إلى محفظة العميل",
-    icon: Wallet,
-    color: "text-emerald-500",
-    bg: "bg-emerald-50",
-  },
-  {
-    key: "تحويل من سائق آخر",
-    label: "تحويل من سائق آخر",
-    desc: "خصم المبلغ من رصيد سائق آخر",
-    icon: Users,
-    color: "text-amber-500",
-    bg: "bg-amber-50",
-  },
-];
+const METHOD_ICONS = {
+  [REFUND_METHOD_API.company_account]: { icon: Landmark, color: "text-blue-500", bg: "bg-blue-50" },
+  [REFUND_METHOD_API.wallet]: { icon: Wallet, color: "text-emerald-500", bg: "bg-emerald-50" },
+  [REFUND_METHOD_API.another_driver]: { icon: Users, color: "text-amber-500", bg: "bg-amber-50" },
+};
 
 function fmtMoney(v) {
   if (v == null || v === "") return "—";
@@ -38,13 +18,22 @@ function fmtMoney(v) {
 }
 
 /**
- * إنشاء طلب استرداد من التفاصيل المالية (أدمن) — POST /trip-refund/request
+ * معالجة استرداد — POST /api/refund/process (مركز الموافقات)
  */
-export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amountPaid, tripPrice, onSuccess }) {
+export default function TripRefundModal({
+  isOpen,
+  onClose,
+  tripId,
+  driverId,
+  amountPaid,
+  tripPrice,
+  onSuccess,
+}) {
   const toast = useToast();
   const [method, setMethod] = useState(null);
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
+  const [approvedDrivers, setApprovedDrivers] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -54,6 +43,18 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
       setNotes("");
     }
   }, [isOpen, tripId]);
+
+  useEffect(() => {
+    if (!isOpen || method !== REFUND_METHOD_API.another_driver) {
+      setApprovedDrivers([]);
+      return undefined;
+    }
+    const ctrl = new AbortController();
+    fetchApprovedRefundDrivers(ctrl.signal)
+      .then(setApprovedDrivers)
+      .catch(() => setApprovedDrivers([]));
+    return () => ctrl.abort();
+  }, [isOpen, method]);
 
   const handleSubmit = async () => {
     if (!driverId) {
@@ -77,16 +78,13 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
 
     setIsSubmitting(true);
     try {
-      await createTripRefundRequest({
+      const json = await processRefund({
         tripId,
-        driverId,
-        proposedRefundAmount: value,
         refundMethod: method,
-        refundReason: notes,
-        bankTransferDetails: notes,
+        refundAmount: value,
         notes,
       });
-      toast.success("تم إرسال طلب الاسترداد بنجاح");
+      toast.success(json?.message || "تم إرسال طلب الاسترداد لمركز الموافقات");
       onSuccess?.();
       onClose();
     } catch (err) {
@@ -101,29 +99,30 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
       isOpen={isOpen}
       onClose={onClose}
       title="معالجة طلب استرداد"
-      subtitle="اختر طريقة الاسترداد"
+      subtitle="يُرسل الطلب لمركز الموافقات بعد الإرسال"
       isSubmitting={isSubmitting}
       size="md"
     >
       <div className="space-y-4">
         <div className="grid gap-2.5">
-          {REFUND_METHODS.map((m) => {
-            const Icon = m.icon;
-            const active = method === m.key;
+          {REFUND_METHOD_OPTIONS.map((m) => {
+            const meta = METHOD_ICONS[m.value] ?? METHOD_ICONS[REFUND_METHOD_API.company_account];
+            const Icon = meta.icon;
+            const active = method === m.value;
             return (
               <button
-                key={m.key}
+                key={m.value}
                 type="button"
                 disabled={isSubmitting}
-                onClick={() => setMethod(m.key)}
+                onClick={() => setMethod(m.value)}
                 className={`w-full flex items-center gap-3 p-4 rounded-xl border transition-colors text-right disabled:opacity-50 ${
                   active
                     ? "border-[#c9a84c] bg-amber-50/60 ring-1 ring-[#c9a84c]/30"
                     : "border-gray-200 hover:border-[#c9a84c] hover:bg-amber-50/40"
                 }`}
               >
-                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${m.bg}`}>
-                  <Icon className={`w-5 h-5 ${m.color}`} />
+                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${meta.bg}`}>
+                  <Icon className={`w-5 h-5 ${meta.color}`} />
                 </div>
                 <div className="flex-1">
                   <p className="text-sm font-semibold text-gray-800">{m.label}</p>
@@ -145,6 +144,17 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
           })}
         </div>
 
+        {method === REFUND_METHOD_API.another_driver && approvedDrivers.length > 0 && (
+          <div className="bg-amber-50/80 border border-amber-100 rounded-xl p-3 text-xs text-right space-y-1">
+            <p className="font-semibold text-amber-800">استردادات معتمدة (سائق آخر)</p>
+            {approvedDrivers.slice(0, 5).map((r) => (
+              <p key={`${r.requestId}-${r.tripId}`} className="text-gray-700">
+                رحلة #{r.tripId} — {r.driverName} — {fmtMoney(r.refundAmount)} ر.س
+              </p>
+            ))}
+          </div>
+        )}
+
         {method && (
           <>
             <div className="bg-gray-50 rounded-xl p-4 space-y-2.5">
@@ -158,8 +168,7 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
               </div>
             </div>
 
-            <div className="bg-white border border-gray-200 rounded-xl p-4">
-              <p className="text-sm font-semibold text-gray-700 text-right mb-3">معالجة استرداد</p>
+            <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
               <ModalField label="المبلغ المسترد (ر.س)" required>
                 <input
                   type="number"
@@ -191,7 +200,7 @@ export default function TripRefundModal({ isOpen, onClose, tripId, driverId, amo
 
       <div className="mt-5">
         <ModalActions
-          primaryLabel="تم"
+          primaryLabel="إرسال لمركز الموافقات"
           onPrimary={handleSubmit}
           onSecondary={onClose}
           isSubmitting={isSubmitting}

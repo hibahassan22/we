@@ -10,8 +10,27 @@ import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import { bannerImage } from "../lib/images.js";
 import { exportToExcel } from "../lib/exportExcel.js";
+import ExportColumnsModal from "./ExportColumnsModal.jsx";
+import ColVisibilityToggle from "./ui/ColVisibilityToggle";
+import DateRangeFilter, { filterByDateRange } from "./ui/DateRangeFilter";
 
 const PAGE_SIZE = 4;
+
+const EXPORT_COLUMNS = [
+  { key: "name",            label: "الاسم" },
+  { key: "broker_code",     label: "كود الوسيط" },
+  { key: "commission",      label: "العمولة" },
+  { key: "commission_type", label: "نوع العمولة" },
+  { key: "balance",         label: "الرصيد" },
+  { key: "completed_trips", label: "الرحلات المكتملة" },
+  { key: "active_trips",    label: "الرحلات النشطة" },
+  { key: "trips_count",     label: "إجمالي الرحلات" },
+  { key: "clients_count",   label: "إجمالي العملاء" },
+  { key: "phone",           label: "الهاتف" },
+  { key: "identity_number", label: "رقم الهوية" },
+];
+
+const COL_LABEL_MAP = Object.fromEntries(EXPORT_COLUMNS.map((c) => [c.key, c.label]));
 
 const Spinner = () => (
   <div className="flex items-center justify-center py-20">
@@ -60,10 +79,26 @@ const ActionIcons = ({ onDelete, onEdit, onView, canDelete, canEdit, canView }) 
   </div>
 );
 
+const BROKERS_COLUMNS = [
+  { key: "name",            label: "الاسم" },
+  { key: "broker_code",     label: "كود الوسيط" },
+  { key: "commission",      label: "العمولة" },
+  { key: "balance",         label: "الرصيد" },
+  { key: "completed_trips", label: "الرحلات المكتملة" },
+  { key: "active_trips",    label: "الرحلات النشطة" },
+  { key: "trips_count",     label: "رحلات" },
+  { key: "clients_count",   label: "إجمالي العملاء" },
+];
+
 export default function BrokersPage() {
   const toast = useToast();
   const { can } = usePermissions();
   const { searchQuery } = useGlobalSearch();
+  const [exportOpen, setExportOpen] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState(new Set());
+  const toggleCol = (key) => setHiddenCols((prev) => {
+    const next = new Set(prev); next.has(key) ? next.delete(key) : next.add(key); return next;
+  });
 
   const canView = can(PERMISSIONS.BROKERS_READ) || can(PERMISSIONS.DRIVERS_READ);
   const canCreate = can(PERMISSIONS.BROKERS_CREATE) || can(PERMISSIONS.DRIVERS_CREATE);
@@ -77,6 +112,8 @@ export default function BrokersPage() {
   const [selectedBroker, setSelectedBroker] = useState(null);
   const [modalState, setModalState] = useState({ type: null, broker: null });
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [filterCommType, setFilterCommType] = useState("");
+  const [filterDateRange, setFilterDateRange] = useState("");
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -97,40 +134,55 @@ export default function BrokersPage() {
   }, [fetchList]);
 
   const filtered = useMemo(() => {
-    return filterByGlobalSearch(brokers, searchQuery, (b) => [
+    const bySearch = filterByGlobalSearch(brokers, searchQuery, (b) => [
       b.name,
       b.broker_code,
       b.phone,
       b.email,
       b.address,
     ]);
-  }, [brokers, searchQuery]);
+    return bySearch.filter((b) => {
+      if (filterCommType && b.commission_type !== filterCommType) return false;
+      return true;
+    });
+  }, [brokers, searchQuery, filterCommType]);
+
+  const filteredFinal = useMemo(
+    () => filterByDateRange(filtered, filterDateRange, (b) => b.created_at ?? b.createdAt),
+    [filtered, filterDateRange]
+  );
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, filterCommType, filterDateRange]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const rangeFrom = filtered.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const rangeTo = Math.min(page * PAGE_SIZE, filtered.length);
+  const totalPages = Math.max(1, Math.ceil(filteredFinal.length / PAGE_SIZE));
+  const paginated = filteredFinal.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const rangeFrom = filteredFinal.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const rangeTo = Math.min(page * PAGE_SIZE, filteredFinal.length);
 
   const closeModal = () => setModalState({ type: null, broker: null });
 
-  const handleExport = () => {
-    const rows = filtered.map((b) => ({
-      الاسم: b.name,
-      "كود الوسيط": b.broker_code,
-      العمولة: b.commission_type === "نقدي" ? `${b.commission} SR` : `${b.commission}%`,
-      "نوع العمولة": b.commission_type,
-      الرصيد: b.balance,
-      "الرحلات المكتملة": b.completed_trips,
-      "الرحلات النشطة": b.active_trips,
-      رحلات: b.trips_count,
-      "إجمالي العملاء": b.clients_count,
-      الهاتف: b.phone,
-      "رقم الهوية": b.identity_number,
-    }));
+  const handleExport = (keys) => {
+    const visibleKeys = keys.filter((k) => !hiddenCols.has(k));
+    const rows = filteredFinal.map((b) => {
+      const full = {
+        name: b.name,
+        broker_code: b.broker_code,
+        commission: b.commission_type === "نقدي" ? `${b.commission} SR` : `${b.commission}%`,
+        commission_type: b.commission_type,
+        balance: b.balance,
+        completed_trips: b.completed_trips,
+        active_trips: b.active_trips ?? 0,
+        trips_count: b.trips_count,
+        clients_count: b.clients_count,
+        phone: b.phone,
+        identity_number: b.identity_number,
+      };
+      const row = {};
+      for (const k of visibleKeys) row[COL_LABEL_MAP[k] ?? k] = full[k] ?? "";
+      return row;
+    });
     exportToExcel(rows, "قائمة_الوسطاء", "الوسطاء");
   };
 
@@ -204,11 +256,15 @@ export default function BrokersPage() {
         </div>
         <button
           type="button"
-          onClick={handleExport}
-          disabled={loading || !filtered.length}
-          className="shrink-0 px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+          onClick={() => setExportOpen(true)}
+          disabled={loading || !filteredFinal.length}
+          className="flex items-center gap-1.5 shrink-0 px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] rounded-xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          تصدير
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          تصدير Excel
         </button>
       </div>
 
@@ -218,7 +274,7 @@ export default function BrokersPage() {
         </div>
         <div className="z-10 text-white text-right">
           <h2 className="text-5xl font-extrabold">
-            {filtered.length} <span className="text-2xl font-normal">وسيط</span>
+            {filteredFinal.length} <span className="text-2xl font-normal">وسيط</span>
           </h2>
           <p className="text-sm opacity-80 mt-1">عدد الوسطاء المسجلين</p>
           <button
@@ -236,6 +292,39 @@ export default function BrokersPage() {
       </div>
 
       <div className="bg-[#faf8f4] rounded-2xl shadow-sm overflow-hidden border border-[#f0e9dc]">
+        {/* Filter bar */}
+        <div className="px-5 py-3 border-b border-[#f0e9dc] flex flex-wrap items-end gap-3 justify-between">
+          <div className="flex flex-wrap items-end gap-3">
+          <DateRangeFilter value={filterDateRange} onChange={setFilterDateRange} />
+          <div className="flex flex-col gap-1.5 min-w-[160px]">
+            <label className="text-xs text-gray-500 font-semibold">نوع العمولة</label>
+            <div className="relative">
+              <select value={filterCommType} onChange={(e) => setFilterCommType(e.target.value)}
+                className="w-full h-9 border border-[#e8dfd0] rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
+                <option value="">الكل</option>
+                <option value="نقدي">نقدي (SR)</option>
+                <option value="نسبة">نسبة (%)</option>
+              </select>
+              <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+              </div>
+            </div>
+          </div>
+          {filterCommType && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs text-transparent select-none">.</label>
+              <button type="button" onClick={() => setFilterCommType("")}
+                className="h-9 px-4 rounded-xl border border-red-200 text-red-500 text-xs font-bold hover:bg-red-50 transition-colors">
+                مسح
+              </button>
+            </div>
+          )}
+          </div>
+          <div className="flex flex-col gap-1.5 mr-auto">
+            <label className="text-xs text-transparent select-none">.</label>
+            <ColVisibilityToggle columns={BROKERS_COLUMNS} hidden={hiddenCols} onToggle={toggleCol} />
+          </div>
+        </div>
         {loading ? (
           <Spinner />
         ) : error ? (
@@ -244,85 +333,52 @@ export default function BrokersPage() {
           <p className="text-center text-gray-400 text-sm py-10">لا توجد نتائج تطابق البحث</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-right">
+            <table className="w-full text-sm text-right" style={{ borderCollapse: "collapse" }}>
               <thead>
                 <tr className="bg-[#f3eee4] border-b border-[#e8dfd0]">
-                  {[
-                    "الاسم",
-                    "كود الوسيط",
-                    "العمولة",
-                    "الرصيد",
-                    "الرحلات المكتملة",
-                    "الرحلات النشطة",
-                    "رحلات",
-                    "إجمالي العملاء",
-                    "إجراءات",
-                  ].map((h) => (
-                    <th key={h} className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">
-                      {h}
+                  {BROKERS_COLUMNS.filter((c) => !hiddenCols.has(c.key)).map((col) => (
+                    <th key={col.key} className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">
+                      {col.label}
                     </th>
                   ))}
+                  <th className="px-4 py-3.5 text-xs font-semibold text-gray-500 whitespace-nowrap">إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {paginated.map((broker) => (
-                  <tr key={broker.id} className="border-b border-[#f0e9dc] bg-white/70 hover:bg-white transition-colors">
-                    <td className="px-4 py-3.5">
-                      <div className="flex items-center gap-2.5">
-                        <Avatar name={broker.name} />
-                        <span className="font-medium text-gray-800">{broker.name}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3.5 text-gray-600 font-mono text-xs" dir="ltr">
-                      {broker.broker_code}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="text-[#c9a84c] font-bold">
-                        {broker.commission_type === "نقدي"
-                          ? `${Number(broker.commission).toLocaleString("en-US")} SR`
-                          : `${broker.commission}%`}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 text-gray-700 whitespace-nowrap font-medium">
-                      {fmtMoney(broker.balance)}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-green-50 text-green-700">
-                        {broker.completed_trips} مكتملة
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="inline-flex items-center justify-center min-w-7 h-7 px-2 rounded-full text-xs font-bold bg-amber-50 text-[#b88121]">
-                        {broker.active_trips ?? 0}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold bg-sky-50 text-sky-600">
-                        {broker.trips_count}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 text-gray-700 font-medium">{broker.clients_count}</td>
-                    <td className="px-4 py-3.5">
-                      <ActionIcons
-                        canView={canView}
-                        canEdit={canEdit}
-                        canDelete={canDelete}
-                        onView={() => openBrokerDetails(broker)}
-                        onEdit={() => setModalState({ type: "edit", broker })}
-                        onDelete={() => setModalState({ type: "delete", broker })}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {paginated.map((broker) => {
+                  const vis = new Set(BROKERS_COLUMNS.filter((c) => !hiddenCols.has(c.key)).map((c) => c.key));
+                  return (
+                    <tr key={broker.id} className="border-b border-[#f0e9dc] bg-white/70 hover:bg-white transition-colors">
+                      {vis.has("name") && <td className="px-4 py-3.5"><div className="flex items-center gap-2.5"><Avatar name={broker.name} /><span className="font-medium text-gray-800">{broker.name}</span></div></td>}
+                      {vis.has("broker_code") && <td className="px-4 py-3.5 text-gray-600 font-mono text-xs" dir="ltr">{broker.broker_code}</td>}
+                      {vis.has("commission") && <td className="px-4 py-3.5"><span className="text-[#c9a84c] font-bold">{broker.commission_type === "نقدي" ? `${Number(broker.commission).toLocaleString("en-US")} SR` : `${broker.commission}%`}</span></td>}
+                      {vis.has("balance") && <td className="px-4 py-3.5 text-gray-700 whitespace-nowrap font-medium">{fmtMoney(broker.balance)}</td>}
+                      {vis.has("completed_trips") && <td className="px-4 py-3.5"><span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-green-50 text-green-700">{broker.completed_trips} مكتملة</span></td>}
+                      {vis.has("active_trips") && <td className="px-4 py-3.5"><span className="inline-flex items-center justify-center min-w-7 h-7 px-2 rounded-full text-xs font-bold bg-amber-50 text-[#b88121]">{broker.active_trips ?? 0}</span></td>}
+                      {vis.has("trips_count") && <td className="px-4 py-3.5"><span className="inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold bg-sky-50 text-sky-600">{broker.trips_count}</span></td>}
+                      {vis.has("clients_count") && <td className="px-4 py-3.5 text-gray-700 font-medium">{broker.clients_count}</td>}
+                      <td className="px-4 py-3.5">
+                        <ActionIcons
+                          canView={canView}
+                          canEdit={canEdit}
+                          canDelete={canDelete}
+                          onView={() => openBrokerDetails(broker)}
+                          onEdit={() => setModalState({ type: "edit", broker })}
+                          onDelete={() => setModalState({ type: "delete", broker })}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
 
-        {!loading && !error && filtered.length > 0 && (
+        {!loading && !error && filteredFinal.length > 0 && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 border-t border-[#e8dfd0] bg-[#faf8f4]">
             <p className="text-xs text-gray-500 order-2 sm:order-1">
-              عرض {rangeFrom}-{rangeTo} من أصل {filtered.length} وسطاء
+              عرض {rangeFrom}-{rangeTo} من أصل {filteredFinal.length} وسطاء
             </p>
             <div className="flex items-center gap-1 text-xs text-gray-600 order-1 sm:order-2" dir="ltr">
               <button
@@ -379,6 +435,13 @@ export default function BrokersPage() {
         message={`هل تريد حذف الوسيط «${modalState.broker?.name}»؟`}
         confirmLabel="حذف"
         isSubmitting={deleteLoading}
+      />
+      <ExportColumnsModal
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        columns={EXPORT_COLUMNS}
+        onExport={handleExport}
+        title="تصدير الوسطاء"
       />
     </div>
   );

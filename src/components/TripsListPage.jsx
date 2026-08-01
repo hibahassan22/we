@@ -26,12 +26,14 @@ import { fetchAllTripsForList, fetchOfferedTripsList, normalizeWithoutDriverTrip
 import { usePermissions } from '../hooks/usePermissions.js';
 import { PERMISSIONS } from '../lib/permissions.js';
 import { exportToExcel, tripToExportRow } from '../lib/exportExcel.js';
+import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from '../lib/tripMapLocation.js';
 
 const OFFERED_STATUS_MAP = {
     pending: { label: "معلقة", color: "bg-amber-600" },
     offered: { label: "معروضة", color: "bg-[#c9a84c]" },
     completed: { label: "تم", color: "bg-green-600" },
     cancelled: { label: "ملغية", color: "bg-red-600" },
+    cancel: { label: "كنسل", color: "bg-rose-700" },
 };
 
 function TripTypeTabs({ active, onChange, driverCount, offeredCount, showDriver, showOffered }) {
@@ -266,6 +268,7 @@ const TripsLog = () => {
             'تم': 'bg-green-600',
             'قيد التنفيذ': 'bg-blue-600',
             'ملغية': 'bg-red-600',
+            'كنسل': 'bg-rose-700',
             'معلقة': 'bg-amber-600',
             'موقوفة': 'bg-gray-400',
             'معروضة': 'bg-purple-600',
@@ -288,6 +291,11 @@ const TripsLog = () => {
         const region = trip.region ?? "—";
         const customerPhone = trip.customer_phone ?? trip.main_passenger?.phone ?? "—";
         const available = variant === "offered" ? isTripAvailable(trip) : false;
+        const mapPoints = extractTripMapPoints(trip);
+        const fromMapLabel = formatMapCoords(mapPoints.from);
+        const toMapLabel = formatMapCoords(mapPoints.to);
+        const fromMapUrl = mapsUrlForPoint(mapPoints.from);
+        const toMapUrl = mapsUrlForPoint(mapPoints.to);
 
         return (
             <div key={`${variant}-${trip.id ?? index}`} className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col md:flex-row overflow-hidden min-h-[190px]">
@@ -307,14 +315,52 @@ const TripsLog = () => {
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-gray-600 mt-2">
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <MapPin className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                                <span className="font-semibold text-gray-800">{trip.from ?? "—"}</span>
-                                {trip.to && (
-                                    <>
-                                        <span className="text-gray-400">←</span>
-                                        <span className="text-gray-500">{trip.to}</span>
-                                    </>
+                            <div className="space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    <MapPin className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                                    <span className="font-semibold text-gray-800">{trip.from ?? "—"}</span>
+                                    {trip.to && (
+                                        <>
+                                            <span className="text-gray-400">←</span>
+                                            <span className="text-gray-500">{trip.to}</span>
+                                        </>
+                                    )}
+                                </div>
+                                {(fromMapLabel || toMapLabel) && (
+                                    <div className="pr-5 space-y-0.5 text-[10px] text-gray-400" dir="ltr">
+                                        {fromMapLabel && (
+                                            fromMapUrl ? (
+                                                <a
+                                                    href={fromMapUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="block hover:text-amber-700 hover:underline"
+                                                    title="موقع الانطلاق على الخريطة"
+                                                    onClick={(e) => e.stopPropagation()}
+                                                >
+                                                    من: {fromMapLabel}
+                                                </a>
+                                            ) : (
+                                                <p>من: {fromMapLabel}</p>
+                                            )
+                                        )}
+                                        {toMapLabel && (
+                                            toMapUrl ? (
+                                                <a
+                                                    href={toMapUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="block hover:text-amber-700 hover:underline"
+                                                    title="موقع الوصول على الخريطة"
+                                                    onClick={(e) => e.stopPropagation()}
+                                                >
+                                                    إلى: {toMapLabel}
+                                                </a>
+                                            ) : (
+                                                <p>إلى: {toMapLabel}</p>
+                                            )
+                                        )}
+                                    </div>
                                 )}
                             </div>
                             <div className="flex items-center gap-2 pr-5">

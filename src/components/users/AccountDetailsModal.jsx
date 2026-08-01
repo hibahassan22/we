@@ -1,32 +1,54 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Plus, Trash2, Pencil } from "lucide-react";
 import AppModal from "../ui/AppModal";
 import AccountWizardForm from "./AccountWizardForm.jsx";
 import { getRoleLabel } from "../../lib/roleUtils.js";
 import { formatAccountPhone, enrichUserWithAccount } from "../../services/accountRegistryService.js";
 import { salesRecordToUser } from "../../services/salesService.js";
 import { normalizeSaudiPhoneForInputFiveStart } from "../../lib/phoneValidation.js";
+import { useToast } from "../../lib/toast.jsx";
+import {
+  createAccountReplacement,
+  updateAccountReplacement,
+  deleteAccountReplacement,
+  fetchAccountReplacement,
+  fetchReplacementsForAccountMembers,
+  mapReplacementToUiRow,
+  resolveReplacementDisplay,
+} from "../../services/accountReplacementsService.js";
 
-const ASSIGN_STORAGE_KEY = "drivo_account_assignto";
+/** datetime input يفتح الكالندر بالضغط على أي حتة فيه */
+function DateTimeClickInput({ label, value, onChange, min }) {
+  const inputRef = useRef(null);
 
-function readAssignments() {
-  try {
-    const raw = localStorage.getItem(ASSIGN_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
+  const openPicker = () => {
+    try {
+      inputRef.current?.showPicker?.();
+    } catch {
+      /* ignore */
+    }
+    inputRef.current?.focus();
+  };
 
-function writeAssignments(store) {
-  localStorage.setItem(ASSIGN_STORAGE_KEY, JSON.stringify(store));
-}
-
-function getAccountAssignKey(account) {
-  return account?.accountKey
-    || `phone:${String(account?.accountNumber ?? "").replace(/\D/g, "")}`
-    || `name:${String(account?.accountName ?? "").trim().toLowerCase()}`;
+  return (
+    <div>
+      <p className="text-[11px] text-gray-400 mb-1 text-right">{label}</p>
+      <div
+        className="relative w-full cursor-pointer"
+        onClick={openPicker}
+      >
+        <input
+          ref={inputRef}
+          type="datetime-local"
+          value={value}
+          min={min}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full h-10 border border-gray-200 rounded-xl px-3 text-sm focus:border-[#c9a84c] focus:outline-none bg-white cursor-pointer"
+          style={{ colorScheme: "light" }}
+        />
+      </div>
+    </div>
+  );
 }
 
 function UserSearchInput({ users = [], value, selected, onChange, onSelect, disabled }) {
@@ -113,48 +135,54 @@ export default function AccountDetailsModal({
   submitting = false,
   onAddEmployeeSubmit,
   onRemoveMember,
-  onAssignTo,
+  blockedMemberSaleIds = null,
 }) {
+  const toast = useToast();
   const [showAssign, setShowAssign] = useState(false);
-  const [assignQuery, setAssignQuery] = useState("");
-  const [assignUser, setAssignUser] = useState(null);
-  const [assignDays, setAssignDays] = useState("");
+  const [assignAccountUserId, setAssignAccountUserId] = useState("");
+  const [assignSubstitute, setAssignSubstitute] = useState("");
+  const [assignFromDate, setAssignFromDate] = useState("");
+  const [assignToDate, setAssignToDate] = useState("");
   const [assignments, setAssignments] = useState([]);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [editingReplacementId, setEditingReplacementId] = useState(null);
   const [showAddPopup, setShowAddPopup] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(null);
 
   const accountName = account?.accountName || "—";
   const accountPhone = account?.accountPhoneDisplay || formatAccountPhone(account?.accountNumber);
-  const accountKey = getAccountAssignKey(account);
 
   const displayMembers = useMemo(() => {
-    const list = Array.isArray(members) ? [...members] : [];
-    // لو أقل من 2 نعرض مثالين للتجربة البصرية (مع علامة تجريبية)
-    if (list.length >= 2) return list.map((m) => ({ ...m, _demo: false }));
-    const demos = [
-      {
-        id: "demo-1",
-        uid: "demo-1",
-        fullName: "سارة أحمد",
-        phone: "+966501111111",
-        email: "sara@example.com",
-        role: list[0]?.role || "sales",
-        _demo: true,
-      },
-      {
-        id: "demo-2",
-        uid: "demo-2",
-        fullName: "محمد علي",
-        phone: "+966502222222",
-        email: "mohamed@example.com",
-        role: list[0]?.role || "sales",
-        _demo: true,
-      },
-    ];
-    if (list.length === 1) return [{ ...list[0], _demo: false }, demos[1]];
-    if (list.length === 0) return demos;
-    return list;
+    return Array.isArray(members) ? members : [];
   }, [members]);
+
+  const membersWithLink = useMemo(
+    () => displayMembers.filter((m) => m.linkId ?? m.accountUserId),
+    [displayMembers],
+  );
+
+  const useReplacementsApi = Boolean(account?.apiAccountId) || membersWithLink.length > 0;
+
+  const reloadAssignments = useCallback(async () => {
+    if (!useReplacementsApi || !membersWithLink.length) {
+      setAssignments([]);
+      return;
+    }
+    setAssignmentsLoading(true);
+    try {
+      const rows = await fetchReplacementsForAccountMembers(membersWithLink);
+      const mapped = await Promise.all(
+        rows.map((row) => resolveReplacementDisplay(row, displayMembers, existingSales)),
+      );
+      setAssignments(mapped);
+    } catch (err) {
+      toast.error(err.message || "فشل تحميل البدائل");
+      setAssignments([]);
+    } finally {
+      setAssignmentsLoading(false);
+    }
+  }, [useReplacementsApi, membersWithLink, displayMembers, existingSales, toast]);
 
   const searchableUsers = useMemo(() => {
     return existingSales.map((sale) => {
@@ -164,52 +192,106 @@ export default function AccountDetailsModal({
   }, [existingSales, accountMeta]);
 
   useEffect(() => {
-    if (!isOpen || !accountKey) {
+    if (!isOpen) {
       setAssignments([]);
       setShowAssign(false);
-      setAssignQuery("");
-      setAssignUser(null);
-      setAssignDays("");
+      setAssignAccountUserId("");
+      setAssignSubstitute("");
+      setAssignFromDate("");
+      setAssignToDate("");
+      setEditingReplacementId(null);
       setShowAddPopup(false);
       setConfirmDelete(null);
       return;
     }
-    const store = readAssignments();
-    setAssignments(Array.isArray(store[accountKey]) ? store[accountKey] : []);
-  }, [isOpen, accountKey]);
+    reloadAssignments();
+  }, [isOpen, reloadAssignments]);
 
-  const saveAssign = () => {
-    if (!assignUser) return;
-    const days = Number(assignDays);
-    if (!Number.isFinite(days) || days <= 0) return;
-
-    const entry = {
-      id: `${assignUser.uid ?? assignUser.id}-${Date.now()}`,
-      userId: assignUser.uid ?? assignUser.id,
-      userName: assignUser.fullName || assignUser.name || "—",
-      phone: assignUser.phone || "",
-      days,
-      assignedAt: new Date().toISOString(),
-    };
-
-    const store = readAssignments();
-    const next = [...(store[accountKey] || []), entry];
-    store[accountKey] = next;
-    writeAssignments(store);
-    setAssignments(next);
-    onAssignTo?.(entry, account);
-    setAssignQuery("");
-    setAssignUser(null);
-    setAssignDays("");
-    setShowAssign(false);
+  const resetAssignForm = () => {
+    setAssignAccountUserId("");
+    setAssignSubstitute("");
+    setAssignFromDate("");
+    setAssignToDate("");
+    setEditingReplacementId(null);
   };
 
-  const removeAssignment = (id) => {
-    const store = readAssignments();
-    const next = (store[accountKey] || []).filter((a) => a.id !== id);
-    store[accountKey] = next;
-    writeAssignments(store);
-    setAssignments(next);
+  const saveAssign = async () => {
+    if (!assignAccountUserId || !assignSubstitute || !assignFromDate || !assignToDate) return;
+
+    const replacedMember = membersWithLink.find(
+      (m) => String(m.linkId ?? m.accountUserId) === String(assignAccountUserId),
+    );
+    if (!replacedMember?.linkId && !replacedMember?.accountUserId) {
+      toast.error("اختر موظفاً مرتبطاً بالأكونت على السيرفر");
+      return;
+    }
+    const accountUserId = replacedMember.linkId ?? replacedMember.accountUserId;
+
+    setAssignSaving(true);
+    try {
+      const payload = {
+        account_user_id: accountUserId,
+        replacement_sale_id: assignSubstitute,
+        start_date: assignFromDate,
+        end_date: assignToDate,
+      };
+      if (editingReplacementId) {
+        await updateAccountReplacement(editingReplacementId, payload);
+        toast.success("تم تحديث البديل");
+      } else {
+        await createAccountReplacement(payload);
+        toast.success("تم تعيين البديل للفترة المحددة");
+      }
+      resetAssignForm();
+      setShowAssign(false);
+      await reloadAssignments();
+    } catch (err) {
+      toast.error(err.message || "فشل حفظ البديل");
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
+  const startEditAssignment = async (row) => {
+    if (!row?.apiId && !row?.id) return;
+    const id = row.apiId ?? row.id;
+    setShowAssign(true);
+    setEditingReplacementId(id);
+    try {
+      const fresh = await fetchAccountReplacement(id);
+      setAssignAccountUserId(String(fresh.account_user_id ?? row.accountUserId ?? ""));
+      setAssignSubstitute(String(fresh.replacement_sale_id ?? row.replacementSaleId ?? ""));
+      setAssignFromDate(
+        mapReplacementToUiRow(fresh, displayMembers, existingSales).fromDate,
+      );
+      setAssignToDate(
+        mapReplacementToUiRow(fresh, displayMembers, existingSales).toDate,
+      );
+    } catch {
+      setAssignAccountUserId(String(row.accountUserId ?? ""));
+      setAssignSubstitute(String(row.replacementSaleId ?? row.substituteId ?? ""));
+      setAssignFromDate(row.fromDate ?? "");
+      setAssignToDate(row.toDate ?? "");
+    }
+  };
+
+  const removeAssignment = async (row) => {
+    const id = row?.apiId ?? row?.id;
+    if (!id) return;
+    setAssignSaving(true);
+    try {
+      await deleteAccountReplacement(id);
+      toast.success("تم حذف البديل");
+      if (String(editingReplacementId) === String(id)) {
+        resetAssignForm();
+        setShowAssign(false);
+      }
+      await reloadAssignments();
+    } catch (err) {
+      toast.error(err.message || "فشل حذف البديل");
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   const accountDraft = {
@@ -276,9 +358,6 @@ export default function AccountDetailsModal({
                         <td className="px-4 py-3 text-gray-400 text-xs">{index + 1}</td>
                         <td className="px-4 py-3 font-medium text-gray-800 whitespace-nowrap">
                           {member.fullName || "—"}
-                          {member._demo && (
-                            <span className="mr-2 text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded">مثال</span>
-                          )}
                         </td>
                         <td className="px-4 py-3 text-gray-600 whitespace-nowrap" dir="ltr">
                           {member.phone || "—"}
@@ -290,7 +369,7 @@ export default function AccountDetailsModal({
                           {getRoleLabel(member.role, roles)}
                         </td>
                         <td className="px-4 py-3">
-                          {canDeleteEmployee && !member._demo && (
+                          {canDeleteEmployee && (
                             <button
                               type="button"
                               onClick={() => setConfirmDelete(member)}
@@ -301,7 +380,6 @@ export default function AccountDetailsModal({
                               حذف
                             </button>
                           )}
-                          {member._demo && <span className="text-[11px] text-gray-300">—</span>}
                         </td>
                       </tr>
                     ))}
@@ -317,56 +395,121 @@ export default function AccountDetailsModal({
               onClick={() => setShowAssign((v) => !v)}
               className="text-sm font-bold text-[#9C6402] hover:text-[#7a4f02] tracking-wide"
             >
-              assignto
+              بديل مؤقت (Assign to)
             </button>
 
-            {showAssign && (
+            {!useReplacementsApi && (
+              <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                أضف موظفين للأكونت عبر API لاستخدام البديل المؤقت.
+              </p>
+            )}
+
+            {showAssign && useReplacementsApi && (
               <div className="rounded-xl border border-amber-100 bg-[#faf7f0] p-4 space-y-3">
+                {editingReplacementId && (
+                  <p className="text-xs font-semibold text-[#9C6402]">تعديل بديل #{editingReplacementId}</p>
+                )}
+
                 <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
                   <span className="text-xs font-semibold text-gray-500 shrink-0 sm:w-20">المستخدم</span>
-                  <UserSearchInput
-                    users={searchableUsers}
-                    value={assignQuery}
-                    selected={assignUser}
-                    onChange={setAssignQuery}
-                    onSelect={setAssignUser}
-                  />
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-                  <span className="text-xs font-semibold text-gray-500 shrink-0 sm:w-20">الفترة</span>
-                  <div className="flex gap-2 items-center flex-1">
-                    <input
-                      type="number"
-                      min="1"
-                      value={assignDays}
-                      onChange={(e) => setAssignDays(e.target.value)}
-                      placeholder="كم يوم؟"
-                      className="w-full sm:w-40 h-10 border border-gray-200 rounded-xl px-3 text-sm text-right focus:border-[#c9a84c] focus:outline-none bg-white"
-                    />
-                    <span className="text-xs text-gray-400 shrink-0">يوم</span>
+                  <div className="relative flex-1">
+                    <select
+                      value={assignAccountUserId}
+                      onChange={(e) => setAssignAccountUserId(e.target.value)}
+                      className="w-full h-10 border border-gray-200 rounded-xl px-3 text-sm text-right focus:border-[#c9a84c] focus:outline-none bg-white appearance-none"
+                    >
+                      <option value="">اختر موظف الأكونت...</option>
+                      {membersWithLink.map((m) => (
+                        <option key={m.linkId ?? m.accountUserId} value={String(m.linkId ?? m.accountUserId)}>
+                          {m.fullName || m.name || "—"}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-                <div className="flex justify-end">
+
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                  <span className="text-xs font-semibold text-gray-500 shrink-0 sm:w-20">بديل</span>
+                  <div className="relative flex-1">
+                    <select
+                      value={assignSubstitute}
+                      onChange={(e) => setAssignSubstitute(e.target.value)}
+                      disabled={assignSaving}
+                      className="w-full h-10 border border-gray-200 rounded-xl px-3 text-sm text-right focus:border-[#c9a84c] focus:outline-none bg-white appearance-none disabled:opacity-60"
+                    >
+                      <option value="">اختر البديل...</option>
+                      {searchableUsers.map((u) => (
+                        <option key={u.uid ?? u.id} value={String(u.uid ?? u.id)}>
+                          {u.fullName || u.name || "—"}
+                          {u.phone ? ` — ${u.phone}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* الفترة: من / إلى */}
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start">
+                  <span className="text-xs font-semibold text-gray-500 shrink-0 sm:w-20 sm:pt-2.5">الفترة</span>
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <DateTimeClickInput
+                      label="من"
+                      value={assignFromDate}
+                      onChange={setAssignFromDate}
+                    />
+                    <DateTimeClickInput
+                      label="إلى"
+                      value={assignToDate}
+                      min={assignFromDate || undefined}
+                      onChange={setAssignToDate}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  {editingReplacementId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetAssignForm();
+                        setShowAssign(false);
+                      }}
+                      className="px-4 py-2 rounded-xl border border-gray-200 text-gray-600 text-sm"
+                    >
+                      إلغاء التعديل
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={saveAssign}
-                    disabled={!assignUser || !(Number(assignDays) > 0)}
+                    disabled={
+                      assignSaving
+                      || !assignAccountUserId
+                      || !assignSubstitute
+                      || !assignFromDate
+                      || !assignToDate
+                    }
                     className="px-5 py-2 rounded-xl bg-gradient-to-l from-[#9C6402] to-[#E6C76A] text-white text-sm font-bold disabled:opacity-50"
                   >
-                    حفظ
+                    {assignSaving ? "جاري الحفظ..." : editingReplacementId ? "تحديث" : "حفظ"}
                   </button>
                 </div>
               </div>
             )}
 
-            {assignments.length > 0 && (
+            {assignmentsLoading && (
+              <p className="text-xs text-gray-400 text-center py-2">جاري تحميل البدائل...</p>
+            )}
+
+            {!assignmentsLoading && assignments.length > 0 && (
               <div className="rounded-xl border border-gray-100 overflow-hidden">
                 <table className="w-full text-sm text-right">
                   <thead className="bg-gray-50 border-b border-gray-100">
                     <tr>
                       <th className="px-3 py-2 text-xs font-semibold text-gray-500">المستخدم</th>
-                      <th className="px-3 py-2 text-xs font-semibold text-gray-500">الفترة</th>
+                      <th className="px-3 py-2 text-xs font-semibold text-gray-500">البديل</th>
                       <th className="px-3 py-2 text-xs font-semibold text-gray-500">من</th>
+                      <th className="px-3 py-2 text-xs font-semibold text-gray-500">إلى</th>
                       <th className="px-3 py-2 text-xs font-semibold text-gray-500">إجراء</th>
                     </tr>
                   </thead>
@@ -374,18 +517,38 @@ export default function AccountDetailsModal({
                     {assignments.map((a) => (
                       <tr key={a.id}>
                         <td className="px-3 py-2 font-medium text-gray-800">{a.userName}</td>
-                        <td className="px-3 py-2 text-gray-600">{a.days} يوم</td>
-                        <td className="px-3 py-2 text-gray-500 text-xs">
-                          {a.assignedAt ? new Date(a.assignedAt).toLocaleDateString("ar-EG") : "—"}
+                        <td className="px-3 py-2 text-gray-600 text-xs">{a.substituteName || a.replacementSaleId || "—"}</td>
+                        <td className="px-3 py-2 text-gray-600 text-xs whitespace-nowrap">
+                          {a.fromDate
+                            ? new Date(a.fromDate).toLocaleString("ar-EG", { dateStyle: "short", timeStyle: "short" })
+                            : "—"}
+                        </td>
+                        <td className="px-3 py-2 text-gray-600 text-xs whitespace-nowrap">
+                          {a.toDate
+                            ? new Date(a.toDate).toLocaleString("ar-EG", { dateStyle: "short", timeStyle: "short" })
+                            : "—"}
                         </td>
                         <td className="px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => removeAssignment(a.id)}
-                            className="text-xs text-red-500 hover:text-red-700"
-                          >
-                            إزالة
-                          </button>
+                          <div className="flex items-center gap-2 justify-end">
+                            <button
+                              type="button"
+                              onClick={() => startEditAssignment(a)}
+                              disabled={assignSaving}
+                              className="inline-flex items-center gap-1 text-xs text-[#9C6402] hover:text-[#7a4f02]"
+                              title="تعديل"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              تعديل
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeAssignment(a)}
+                              disabled={assignSaving}
+                              className="text-xs text-red-500 hover:text-red-700 disabled:opacity-50"
+                            >
+                              حذف
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -415,6 +578,7 @@ export default function AccountDetailsModal({
           rolesReady={rolesReady}
           defaultRoleId={defaultRoleId}
           loading={submitting}
+          blockedMemberSaleIds={blockedMemberSaleIds}
           onSubmit={async (form) => {
             await onAddEmployeeSubmit?.(form);
             setShowAddPopup(false);
