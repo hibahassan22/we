@@ -20,7 +20,8 @@ import { useAuth } from "../hooks/useAuth.js";
 import { getCurrentSale } from "../services/authService.js";
 import { createDriverViolation } from "../services/driverViolationsService.js";
 import { fetchBrokers } from "../services/brokerService.js";
-import { getDriverBankingData } from "../lib/driverBanking.js";
+import { fetchAllDrivers } from "../services/driverSaleChatService.js";
+import { getDriverBankingData, mergeDriverFinancialFields } from "../lib/driverBanking.js";
 const BASE = "https://drivo1.elmoroj.com/api";
 
 const EXPORT_COLUMNS = [
@@ -380,7 +381,15 @@ const DriverDetailsPage = ({
     if (showLoading) setLoadingDetail(true);
     try {
       const raw = await fetchDriverById(driverId);
-      const patch = normalizeDriverStatusFields(normalizeDriverMedia(raw), statuses);
+      let patch = normalizeDriverStatusFields(normalizeDriverMedia(raw), statuses);
+      patch = mergeDriverFinancialFields(patch, basicDriverRef.current);
+      try {
+        const list = await fetchAllDrivers();
+        const fromList = list.find((d) => String(d.id) === String(driverId));
+        if (fromList) patch = mergeDriverFinancialFields(patch, fromList);
+      } catch {
+        /* ignore */
+      }
       setDetail(patch);
       return patch;
     } catch {
@@ -449,6 +458,7 @@ const DriverDetailsPage = ({
         statusChanging={statusChanging}
         violRefreshKey={violRefreshKey}
         tripsRefreshKey={tripsRefreshKey}
+        onFinancialRefresh={syncDriverProfile}
       />
       <AlertModal
         isOpen={activeModal === "alert"}
@@ -473,7 +483,11 @@ const DriverDetailsPage = ({
         onClose={closeModal}
         driverId={driverId}
         driverName={fullName}
-        onSuccess={() => setTripsRefreshKey((k) => k + 1)}
+        onSuccess={() => {
+          setTripsRefreshKey((k) => k + 1);
+          window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
+          syncDriverProfile();
+        }}
       />
       <AddNoteModal
         isOpen={activeModal === "addNote"}
@@ -575,6 +589,27 @@ export default function DriversPage() {
   }, [statuses, toast]);
 
   useEffect(() => { fetchDrivers(); }, [fetchDrivers]);
+
+  useEffect(() => {
+    const onDriversRefresh = () => {
+      fetch(`${BASE}/drivers`)
+        .then((r) => r.json())
+        .then((d) => {
+          const list = (Array.isArray(d) ? d : []).map((drv) =>
+            normalizeDriverStatusFields(drv, statuses),
+          );
+          setDrivers(list);
+          setSelectedDriver((prev) => {
+            if (!prev?.id) return prev;
+            const fresh = list.find((row) => String(row.id) === String(prev.id));
+            return fresh ? { ...prev, ...fresh } : prev;
+          });
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("drivers-list-refresh", onDriversRefresh);
+    return () => window.removeEventListener("drivers-list-refresh", onDriversRefresh);
+  }, [statuses]);
 
   useEffect(() => {
     let cancelled = false;

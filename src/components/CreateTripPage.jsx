@@ -25,19 +25,6 @@ import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from "../lib/t
 
 const API_URL = "/api/trip-without-drivers";
 
-const OFFERED_STATUS_MAP = {
-  pending: { label: "معلقة", color: "bg-amber-600" },
-  offered: { label: "معروضة", color: "bg-[#c9a84c]" },
-  completed: { label: "تم", color: "bg-green-600" },
-  cancelled: { label: "ملغية", color: "bg-red-600" },
-  cancel: { label: "كنسل", color: "bg-rose-700" },
-};
-
-function offeredStatus(trip) {
-  const key = trip?.status ?? "pending";
-  return OFFERED_STATUS_MAP[key] ?? { label: key, color: "bg-gray-500" };
-}
-
 function useOfferedTrips() {
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -54,7 +41,7 @@ function useOfferedTrips() {
       const res = await fetch(API_URL, { headers: { Accept: "application/json" }, signal: ctrl.signal });
       if (!res.ok) throw new Error(`فشل تحميل البيانات (${res.status})`);
       const data = await res.json();
-      const list = Array.isArray(data) ? data : (data.data ?? []);
+      const list = Array.isArray(data) ? data : (data.data ?? data.trips ?? []);
       if (!ctrl.signal.aborted) setTrips(list);
     } catch (err) {
       if (!ctrl.signal.aborted) {
@@ -207,7 +194,6 @@ export default function CreateTripPage() {
         )}
 
         {!loading && !error && filteredTrips.map((trip) => {
-          const st = offeredStatus(trip);
           const tripId = `#${trip.id}`;
           const totalPrice = trip.total_price
             ? `${Number(trip.total_price).toLocaleString("ar-SA")} ر.س`
@@ -240,9 +226,6 @@ export default function CreateTripPage() {
                 <div className="flex flex-wrap justify-between items-center gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-base font-bold text-gray-800">{tripId}</span>
-                    <span className={`${st.color} text-white text-xs px-2.5 py-0.5 rounded-full font-medium`}>
-                      {st.label}
-                    </span>
                     {trip.trip_type && (
                       <span className="bg-gray-100 text-gray-600 text-xs px-2.5 py-0.5 rounded-md">
                         {trip.trip_type}

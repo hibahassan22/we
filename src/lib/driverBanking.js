@@ -9,26 +9,103 @@ function readStoredDrivers() {
   }
 }
 
-function normalizeStatus(value, balance) {
-  const status = String(value ?? "").trim().toLowerCase();
-  if (["غير مؤهل", "مديون", "debtor", "indebted"].includes(status)) return "غير مؤهل";
-  if (["مؤهل", "متاح", "available", "clear"].includes(status)) return "مؤهل";
-  return Number(balance) > 0 ? "غير مؤهل" : "مؤهل";
+function writeStoredDrivers(data) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    /* ignore */
+  }
 }
 
-function createMockBankingData(driver) {
-  const key = String(driver?.id ?? driver?.phone ?? driver?.name ?? "driver");
-  let seed = 0;
-  for (let i = 0; i < key.length; i += 1) {
-    seed = ((seed << 5) - seed + key.charCodeAt(i)) | 0;
+/** تحويل أرقام عربية / فاصلة عشرية */
+export function parseWalletBalance(input) {
+  if (input == null || input === "") return NaN;
+  let s = String(input).trim();
+  s = s.replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660));
+  s = s.replace(/[٫،]/g, ".");
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/** سالب = مديون (غير مؤهل) — صفر أو موجب = مؤهل */
+export function isWalletBalanceDebtor(input) {
+  const n = parseWalletBalance(input);
+  return Number.isFinite(n) && n < 0;
+}
+
+export function bankingStatusFromBalance(balance) {
+  return isWalletBalanceDebtor(balance) ? "غير مؤهل" : "مؤهل";
+}
+
+function apiIndicatesDebtor(status) {
+  if (status == null || status === "") return false;
+  const s = String(status).trim().toLowerCase();
+  return (
+    s.includes("غير مؤهل")
+    || s.includes("مديون")
+    || s === "debtor"
+    || s === "indebted"
+  );
+}
+
+/** توحيد الرصيد: مديونية API أحياناً تُرسل موجبة مع حالة غير مؤهل */
+function reconcileSignedBalance(balance, statusHint) {
+  if (!Number.isFinite(balance)) return 0;
+  if (apiIndicatesDebtor(statusHint) && balance > 0) {
+    return -Math.abs(balance);
   }
-  const randomValue = Math.abs(Math.imul(seed || 1, 2654435761));
-  const isDebtor = randomValue % 2 === 0;
+  return balance;
+}
+
+function createMockBankingData() {
   return {
-    balance: isDebtor ? ((randomValue % 48) + 3) * 100 : 0,
-    bankingStatus: isDebtor ? "غير مؤهل" : "مؤهل",
-    isDebtor,
+    balance: 0,
+    bankingStatus: "مؤهل",
+    isDebtor: false,
   };
+}
+
+const DRIVER_FINANCIAL_KEYS = [
+  "wallet_balance",
+  "balance",
+  "bank_balance",
+  "recharge_wallet",
+  "total_dues",
+  "rewards_balance",
+  "bank_status",
+  "banking_status",
+  "financial_status",
+];
+
+/** دمج الحقول المالية من قائمة السواقين أو سجل محلي في كائن السائق */
+export function mergeDriverFinancialFields(target = {}, source = {}) {
+  if (!source || typeof source !== "object") return { ...target };
+  const out = { ...target };
+  for (const key of DRIVER_FINANCIAL_KEYS) {
+    const val = source[key];
+    if (val != null && val !== "") out[key] = val;
+  }
+  return out;
+}
+
+/** استخراج رصيد محدّث من استجابة دفعة أو إسناد */
+export function extractWalletBalanceFromResponse(json) {
+  if (!json || typeof json !== "object") return null;
+  const candidates = [
+    json.wallet_balance,
+    json.balance,
+    json.driver?.wallet_balance,
+    json.driver?.balance,
+    json.data?.wallet_balance,
+    json.data?.balance,
+    json.data?.driver?.wallet_balance,
+  ];
+  for (const c of candidates) {
+    const n = parseWalletBalance(c);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
 }
 
 export function getDriverBankingData(driver) {
@@ -40,31 +117,29 @@ export function getDriverBankingData(driver) {
     driver?.banking_status ?? driver?.bank_status ?? driver?.financial_status ?? null;
 
   if (stored || apiBalance != null || apiStatus != null) {
-    const rawBalance = stored?.balance ?? apiBalance ?? 0;
-    const balance = Math.max(0, Number(rawBalance) || 0);
-    const bankingStatus = normalizeStatus(
-      stored?.bankingStatus ?? apiStatus,
-      balance,
+    const rawBalance = apiBalance != null ? apiBalance : (stored?.balance ?? 0);
+    const parsed = parseWalletBalance(rawBalance);
+    const statusHint = apiStatus != null && apiStatus !== "" ? apiStatus : stored?.bankingStatus;
+    const balance = reconcileSignedBalance(
+      Number.isFinite(parsed) ? parsed : 0,
+      statusHint,
     );
+    const bankingStatus = bankingStatusFromBalance(balance);
     return {
       balance,
       bankingStatus,
-      isDebtor: bankingStatus === "غير مؤهل",
+      isDebtor: isWalletBalanceDebtor(balance),
     };
   }
 
-  return createMockBankingData(driver);
+  return createMockBankingData();
 }
 
 export function saveDriverBankingData(driverId, data) {
   if (typeof window === "undefined" || driverId == null || driverId === "") return;
-  try {
-    const stored = readStoredDrivers();
-    const balance = Math.max(0, Number(data?.balance) || 0);
-    const bankingStatus = normalizeStatus(data?.bankingStatus, balance);
-    stored[String(driverId)] = { balance, bankingStatus };
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
-  } catch {
-    // التخزين مؤقت لحين دعم البيانات من الـ API.
-  }
+  const parsed = parseWalletBalance(data?.balance);
+  const safeBalance = Number.isFinite(parsed) ? parsed : 0;
+  const stored = readStoredDrivers();
+  stored[String(driverId)] = { balance: safeBalance };
+  writeStoredDrivers(stored);
 }

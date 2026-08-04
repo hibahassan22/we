@@ -7,6 +7,7 @@ import {
   OFFERED_STATUS_OPTIONS,
 } from "../services/tripService.js";
 import { fetchSalesList } from "../services/salesService.js";
+import { calcOurCommission15 } from "../lib/tripFormUtils.js";
 
 const API_BASE = "/api";
 
@@ -17,6 +18,7 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
   const [salesOptions, setSalesOptions] = useState([]);
   const [drivers, setDrivers] = useState([]);
   const originalRef = useRef(null);
+  const commissionManualRef = useRef(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -34,7 +36,11 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
 
   useEffect(() => {
     if (isOpen && trip) {
+      commissionManualRef.current = false;
       const initial = buildOfferedTripEditForm(trip);
+      if (!initial.our_commission && initial.total_price) {
+        initial.our_commission = calcOurCommission15(initial.total_price);
+      }
       setForm(initial);
       originalRef.current = initial;
     }
@@ -44,6 +50,17 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+    if (name === "total_price") {
+      setForm((p) => ({
+        ...p,
+        total_price: value,
+        our_commission: commissionManualRef.current ? p.our_commission : calcOurCommission15(value),
+      }));
+      return;
+    }
+    if (name === "our_commission") {
+      commissionManualRef.current = true;
+    }
     setForm((p) => ({ ...p, [name]: value }));
   };
 
@@ -189,8 +206,16 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
             <ModalField label="السعر الكلي">
               <input name="total_price" type="number" value={form.total_price} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
             </ModalField>
-            <ModalField label="عمولتنا">
-              <input name="our_commission" type="number" value={form.our_commission} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
+            <ModalField label="عمولتنا (15%)" hint="تُحسب تلقائياً من السعر — يمكن تعديلها يدوياً">
+              <input
+                name="our_commission"
+                type="number"
+                value={form.our_commission}
+                onChange={handleChange}
+                className={modalInputClass}
+                disabled={isSubmitting}
+                placeholder="15% من السعر الكلي"
+              />
             </ModalField>
           </div>
         </div>

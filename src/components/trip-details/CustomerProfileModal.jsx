@@ -107,11 +107,15 @@ export default function CustomerProfileModal({ isOpen, onClose, customerId }) {
                       <p className="text-sm font-bold text-[#b88121]">{t.id}</p>
                       <p className="text-[11px] text-gray-400 mt-0.5">{fmtDate(t.date)}</p>
                     </div>
-                    <div className="text-left text-xs text-gray-600 space-y-0.5">
+                    <div className="text-left text-xs text-gray-600 space-y-0.5 min-w-0 flex-1">
                       {(t.from !== "—" || t.to !== "—") && (
-                        <p>{t.from} ← {t.to}</p>
+                        <p className="text-right">{t.from} ← {t.to}</p>
                       )}
-                      <p>{t.status}</p>
+                      <p className="text-right">
+                        <span className={`${t.statusColor || "bg-gray-400"} text-white text-[10px] px-2 py-0.5 rounded-full font-medium inline-block`}>
+                          {t.status}
+                        </span>
+                      </p>
                       {t.totalPrice != null && (
                         <p className="font-semibold text-gray-800">{Number(t.totalPrice).toLocaleString("ar-SA")} ر.س</p>
                       )}

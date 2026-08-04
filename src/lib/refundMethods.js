@@ -23,6 +23,13 @@ export const REFUND_METHOD_OPTIONS = [
   },
 ];
 
+/** استرداد من رصيد السائق — بدون خيار المحفظة */
+export const DRIVER_BALANCE_REFUND_OPTIONS = REFUND_METHOD_OPTIONS.filter(
+  (o) =>
+    o.value === REFUND_METHOD_API.company_account
+    || o.value === REFUND_METHOD_API.another_driver,
+);
+
 const LEGACY_TO_API = {
   "تحويل من حسابنا": REFUND_METHOD_API.company_account,
   "إرجاع إلى المحفظة": REFUND_METHOD_API.wallet,

@@ -3,7 +3,7 @@ import { Wallet, Landmark, Users } from "lucide-react";
 import { useToast } from "../../lib/toast";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "../ui/AppModal";
 import { REFUND_METHOD_API, REFUND_METHOD_OPTIONS } from "../../lib/refundMethods.js";
-import { fetchApprovedRefundDrivers, processRefund } from "../../services/refundService";
+import { processRefund } from "../../services/refundService";
 
 const METHOD_ICONS = {
   [REFUND_METHOD_API.company_account]: { icon: Landmark, color: "text-blue-500", bg: "bg-blue-50" },
@@ -33,7 +33,6 @@ export default function TripRefundModal({
   const [method, setMethod] = useState(null);
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
-  const [approvedDrivers, setApprovedDrivers] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -43,18 +42,6 @@ export default function TripRefundModal({
       setNotes("");
     }
   }, [isOpen, tripId]);
-
-  useEffect(() => {
-    if (!isOpen || method !== REFUND_METHOD_API.another_driver) {
-      setApprovedDrivers([]);
-      return undefined;
-    }
-    const ctrl = new AbortController();
-    fetchApprovedRefundDrivers(ctrl.signal)
-      .then(setApprovedDrivers)
-      .catch(() => setApprovedDrivers([]));
-    return () => ctrl.abort();
-  }, [isOpen, method]);
 
   const handleSubmit = async () => {
     if (!driverId) {
@@ -144,28 +131,17 @@ export default function TripRefundModal({
           })}
         </div>
 
-        {method === REFUND_METHOD_API.another_driver && approvedDrivers.length > 0 && (
-          <div className="bg-amber-50/80 border border-amber-100 rounded-xl p-3 text-xs text-right space-y-1">
-            <p className="font-semibold text-amber-800">استردادات معتمدة (سائق آخر)</p>
-            {approvedDrivers.slice(0, 5).map((r) => (
-              <p key={`${r.requestId}-${r.tripId}`} className="text-gray-700">
-                رحلة #{r.tripId} — {r.driverName} — {fmtMoney(r.refundAmount)} ر.س
-              </p>
-            ))}
-          </div>
-        )}
-
         {method && (
           <>
-            <div className="bg-gray-50 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-gray-800 font-semibold">{fmtMoney(tripPrice)} ر.س</span>
-                <span className="text-gray-500 shrink-0">سعر الرحلة</span>
-              </div>
-              <div className="flex items-center justify-between gap-3 text-sm border-t border-gray-200 pt-2.5">
-                <span className="text-green-700 font-semibold">{fmtMoney(amountPaid)} ر.س</span>
-                <span className="text-gray-500 shrink-0">المبلغ المدفوع</span>
-              </div>
+            <div className="bg-gray-50 rounded-xl p-4 space-y-2 text-sm text-right">
+              <p className="text-gray-800">
+                <span className="text-gray-500">سعر الرحلة : </span>
+                <span className="font-semibold">{fmtMoney(tripPrice)} ر.س</span>
+              </p>
+              <p className="text-gray-800">
+                <span className="text-gray-500">المبلغ المدفوع : </span>
+                <span className="font-semibold text-green-700">{fmtMoney(amountPaid)} ر.س</span>
+              </p>
             </div>
 
             <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">

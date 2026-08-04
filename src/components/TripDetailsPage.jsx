@@ -64,31 +64,43 @@ function driverName(driver) {
 
 function statusBadgeClass(status) {
   const s = String(status ?? "");
-  if (s.includes("معلق") || s === "suspended") return "border-[#c9a84c] text-[#c9a84c] bg-[#fffcf5]";
-  if (s.includes("تم") || s === "completed") return "border-emerald-400 text-emerald-600 bg-emerald-50";
-  if (s === "كنسل" || s.toLowerCase() === "cancel" || s.toLowerCase() === "knsl") {
+  const lower = s.toLowerCase();
+  if (s.includes("معلق") || lower === "on_hold" || s === "suspended") return "border-[#c9a84c] text-[#c9a84c] bg-[#fffcf5]";
+  if (s.includes("تم") || lower === "completed") return "border-emerald-400 text-emerald-600 bg-emerald-50";
+  if (s === "ملغية" || s === "ملغاة" || lower === "cancelled" || lower === "cancel") {
+    return "border-red-400 text-red-600 bg-red-50";
+  }
+  if (s === "متكنسلة" || s === "كنسل" || lower === "terminated" || lower === "knsl") {
     return "border-rose-500 text-rose-700 bg-rose-50";
   }
-  if (s.includes("ملغ") || s === "cancelled") return "border-red-400 text-red-600 bg-red-50";
-  if (s.includes("معروض") || s === "offered") return "border-purple-400 text-purple-600 bg-purple-50";
-  if (s.includes("تنفيذ") || s === "progress") return "border-blue-400 text-blue-600 bg-blue-50";
+  if (s.includes("معروض") || lower === "offered") return "border-purple-400 text-purple-600 bg-purple-50";
+  if (s.includes("تنفيذ") || lower === "progress" || lower === "pending" || lower === "active" || s === "نشط") {
+    return "border-blue-400 text-blue-600 bg-blue-50";
+  }
   return "border-gray-300 text-gray-600 bg-gray-50";
 }
 
 function normalizeTripStatus(trip) {
-  const raw = trip?.trip_status ?? trip?.status ?? "معلقة";
+  const raw = trip?.trip_status ?? trip?.status ?? "pending";
   const map = {
-    pending: "معلقة",
-    offered: "معروضة",
-    suspended: "معلقة",
-    completed: "تم",
+    on_hold: "معلقة",
+    pending: "نشط",
+    completed: "تمت",
+    terminated: "متكنسلة",
     cancelled: "ملغية",
-    cancel: "كنسل",
-    knsl: "كنسل",
-    progress: "قيد التنفيذ",
-    in_progress: "قيد التنفيذ",
+    offered: "نشط",
+    active: "نشط",
+    suspended: "معلقة",
+    knsl: "متكنسلة",
+    cancel: "ملغية",
+    progress: "نشط",
+    in_progress: "نشط",
+    تم: "تمت",
+    "قيد التنفيذ": "نشط",
+    كنسل: "متكنسلة",
   };
-  return map[raw] ?? raw;
+  const k = String(raw).toLowerCase();
+  return map[raw] ?? map[k] ?? raw;
 }
 
 function fmtTime(v) {

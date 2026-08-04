@@ -7,16 +7,40 @@ import {
   fetchPaymentRequests,
   approvePaymentRequest,
   rejectPaymentRequest,
+  resolveDriverIdForTrip,
 } from "../services/paymentRequestService";
 import {
   fetchPassengerRequests,
   passengerRequestAction,
 } from "../services/tripService.js";
-import { fetchBrokerById } from "../services/brokerService.js";
+import { fetchBrokerById, fetchPendingTripEditRequests, approveTripEditRequest, rejectTripEditRequest, resolveDriverIdFromEditRequest } from "../services/brokerService.js";
+import { fetchSalesList } from "../services/salesService.js";
+import { fetchAllDrivers } from "../services/driverSaleChatService.js";
+import { fetchBanks } from "../services/bankService.js";
+import { fetchPlatformAccounts } from "../services/platformAccountsService.js";
+import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import RefundHandleModal from "./approvals/RefundHandleModal";
 import { refundMethodLabel } from "../lib/refundMethods.js";
-
-const BASE = "https://drivo1.elmoroj.com/api";
+import {
+  APPROVAL_FIELD_LABELS,
+  buildApprovalChanges,
+  buildApprovalLookups,
+  enrichApprovalLookups,
+  formatApprovalChangeValue,
+  isTripAssignDriverEdit,
+  resolveRequestSubmitter,
+  resolveRequestSourceLabel,
+} from "../lib/approvalChangeDisplay.js";
+import {
+  buildPaymentDetailRows,
+  PAYMENT_RECEIVER_LABELS,
+  PAYMENT_TYPE_LABELS,
+  PAYMENT_TRANSFER_LABELS,
+  paymentTypeDetailLabel,
+  PaymentDetailLine,
+  RequestSubmitterLine,
+  resolvePaymentCreatedBy,
+} from "../lib/paymentRequestDisplay.jsx";
 
 const STATUS_MAP = {
   pending: { label: "معلق", color: "bg-amber-100 text-amber-600" },
@@ -28,37 +52,52 @@ const STATUS_MAP = {
 };
 
 const FIELD_LABELS = {
-  driver_id: "السائق",
-  driver: "السائق",
-  driver_name: "السائق",
-  from: "من",
-  to: "إلى",
-  city: "المدينة",
-  city_id: "المدينة",
-  price: "سعر الرحلة",
-  trip_price: "سعر الرحلة",
+  ...APPROVAL_FIELD_LABELS,
   amount: "مبلغ السحب المطلوب",
-  date_from: "تاريخ البداية",
-  date_to: "تاريخ النهاية",
-  time_from: "وقت المغادرة",
-  time_to: "وقت الوصول",
-  departure_time: "وقت المغادرة",
-  arrival_time: "وقت الوصول",
-  trip_type: "نوع الرحلة",
-  subscription_type: "نوع الاشتراك",
-  commission: "العمولة",
-  remaining: "المتبقي",
-  customer_name: "اسم العميل",
-  customer_phone: "هاتف العميل",
-  phone: "رقم الهاتف",
-  status: "حالة الرحلة",
-  notes: "ملاحظات",
-  description: "الوصف",
-  trip_total: "إجمالي الرحلة",
-  broker_commission: "عمولة الوسيط",
-  broker_name: "الوسيط",
-  broker_id: "معرّف الوسيط",
 };
+
+function paymentRequestTitle(item) {
+  const receiver = String(item.receiver_type ?? "").toLowerCase();
+  const paymentType = String(item.payment_type ?? "").toLowerCase();
+  if (receiver === "other" && paymentType) {
+    return `طلب دفعة — ${PAYMENT_TYPE_LABELS[paymentType] ?? item.payment_type}`;
+  }
+  if (receiver && PAYMENT_RECEIVER_LABELS[receiver]) {
+    const method = item.transfer_method
+      ? PAYMENT_TRANSFER_LABELS[String(item.transfer_method).toLowerCase()]
+      : "";
+    if (receiver === "company" && method) {
+      return `طلب دفعة — ${PAYMENT_RECEIVER_LABELS.company} (${method})`;
+    }
+    return `طلب دفعة — ${PAYMENT_RECEIVER_LABELS[receiver]}`;
+  }
+  return "طلب دفعة جديدة";
+}
+
+function enrichPaymentRequestFromEdit(item, editRequestById) {
+  const out = { ...item };
+  const requestId = out.trip_edit_request_id ?? out.trip_edit_request?.id;
+  if (requestId != null && editRequestById?.get) {
+    const edit = editRequestById.get(String(requestId));
+    if (edit) {
+      if (!out.receiver_type) out.receiver_type = "other";
+      const rt = String(edit.request_type ?? "").toLowerCase();
+      if (!out.payment_type) {
+        if (rt === "refund") out.payment_type = "refund";
+        if (rt === "broker_withdraw") out.payment_type = "broker_commission";
+      }
+    }
+  }
+  if (!out.receiver_type) {
+    if (out.transfer_method) out.receiver_type = "company";
+    else if (out.sender_name) out.receiver_type = "wallet";
+  }
+  const driverRaw = out.driver_id;
+  if (!out.sender_name && driverRaw != null && !/^\d+$/.test(String(driverRaw))) {
+    out.sender_name = String(driverRaw);
+  }
+  return out;
+}
 
 const BROKER_WITHDRAW_CHANGE_ORDER = [
   "broker_name",
@@ -68,7 +107,7 @@ const BROKER_WITHDRAW_CHANGE_ORDER = [
   "broker_commission",
 ];
 
-function buildBrokerWithdrawChanges(item) {
+function buildBrokerWithdrawChanges(item, lookups = null) {
   const ch = item.changes && typeof item.changes === "object" && !Array.isArray(item.changes)
     ? item.changes
     : {};
@@ -87,7 +126,13 @@ function buildBrokerWithdrawChanges(item) {
 
   const brokerName = ch.broker_name ?? item.broker_name ?? item.broker?.name;
   pushRow("broker_name", "الوسيط", brokerName);
-  pushRow("broker_id", "معرّف الوسيط", item.broker_id ?? ch.broker_id);
+  if (!brokerName) {
+    pushRow(
+      "broker_id",
+      "الوسيط",
+      formatApprovalChangeValue("broker_id", item.broker_id ?? ch.broker_id, lookups),
+    );
+  }
 
   for (const key of BROKER_WITHDRAW_CHANGE_ORDER) {
     if (key === "broker_name" || key === "broker_id") continue;
@@ -129,7 +174,7 @@ function buildRefundProcessChanges(item) {
   return rows;
 }
 
-const typeOptions = ["الكل", "تعديل رحلة", "سحب عمولة وسيط", "طلب استرداد", "طلبات الدفعات", "طلبات الركاب", "مرتجعات"];
+const typeOptions = ["الكل", "إسناد سائق", "تعديل رحلة", "سحب عمولة وسيط", "طلب استرداد", "طلبات الدفعات", "طلبات الركاب", "مرتجعات"];
 
 const isPendingRequest = (req) => req.status === "معلق" || String(req.raw?.status ?? "").toLowerCase() === "pending";
 
@@ -152,6 +197,11 @@ function parseOperationDays(raw) {
 }
 
 const typeConfig = {
+  "إسناد سائق": {
+    bg: "bg-indigo-50",
+    icon: "text-indigo-600",
+    d: "M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4",
+  },
   "تعديل رحلة": {
     bg: "bg-purple-50",
     icon: "text-purple-500",
@@ -187,7 +237,7 @@ const typeConfig = {
 function fmtMoney(v) {
   if (v == null || v === "") return "—";
   const n = Number(v);
-  return Number.isFinite(n) ? n.toLocaleString("ar-SA") : String(v);
+  return Number.isFinite(n) ? n.toLocaleString("en-US") : String(v);
 }
 
 function fmtVal(val) {
@@ -201,51 +251,27 @@ function normalizeStatus(raw) {
   return STATUS_MAP[key] || STATUS_MAP[raw] || STATUS_MAP.pending;
 }
 
-function buildChanges(item) {
+function buildChanges(item, lookups = null) {
   const reqType = String(item.request_type ?? "").toLowerCase();
   if (reqType === "broker_withdraw") {
-    return buildBrokerWithdrawChanges(item);
+    return buildBrokerWithdrawChanges(item, lookups);
   }
-  if (reqType === "refund") {
+  if (reqType === "refund" || reqType === "driver_refund" || reqType === "driver_refund_request") {
     return buildRefundProcessChanges(item);
   }
-
-  if (Array.isArray(item.changes) && item.changes.length) {
-    return item.changes.map((ch) => ({
-      label: ch.label || ch.field || ch.key || "حقل",
-      from: fmtVal(ch.from ?? ch.old ?? ch.old_value),
-      to: fmtVal(ch.to ?? ch.new ?? ch.new_value),
-    }));
-  }
-
-  const oldVals = item.old_values ?? item.old_data ?? item.before ?? item.original ?? {};
-  const newVals = item.new_values ?? item.new_data ?? item.after ?? item.requested ?? item.changes_data ?? {};
-
-  if (typeof oldVals === "object" && typeof newVals === "object" && !Array.isArray(oldVals)) {
-    const keys = [...new Set([...Object.keys(oldVals), ...Object.keys(newVals)])];
-    return keys
-      .filter((k) => fmtVal(oldVals[k]) !== fmtVal(newVals[k]))
-      .map((k) => ({
-        label: FIELD_LABELS[k] || k,
-        from: fmtVal(oldVals[k]),
-        to: fmtVal(newVals[k]),
-      }));
-  }
-
-  if (item.change_summary) {
-    return [{ label: "ملخص التعديل", from: "—", to: fmtVal(item.change_summary) }];
-  }
-
-  return [];
+  return buildApprovalChanges(item, lookups);
 }
 
-function normalizeRequest(item) {
+function normalizeRequest(item, lookups = null) {
   const statusInfo = normalizeStatus(item.status ?? item.request_status);
   const trip = item.trip ?? {};
   const created = item.created_at ?? item.date ?? "";
   const requestType = String(item.request_type ?? "").toLowerCase();
   const isBrokerWithdraw = requestType === "broker_withdraw";
-  const isRefundProcess = requestType === "refund";
+  const isDriverBalanceRefundReq =
+    requestType === "driver_refund" || requestType === "driver_refund_request";
+  const isRefundProcess = requestType === "refund" || isDriverBalanceRefundReq;
+  const isDriverAssignment = requestType === "driver_assignment";
 
   let date = "";
   let time = "";
@@ -261,18 +287,26 @@ function normalizeRequest(item) {
 
   return {
     id: item.id,
-    type: isRefundProcess ? "طلب استرداد" : isBrokerWithdraw ? "سحب عمولة وسيط" : "تعديل رحلة",
+    type: isDriverAssignment
+      ? "إسناد سائق"
+      : isRefundProcess
+        ? "طلب استرداد"
+        : isBrokerWithdraw
+          ? "سحب عمولة وسيط"
+          : "تعديل رحلة",
     status: statusInfo.label,
     statusColor: statusInfo.color,
     tripId: item.trip_id ?? trip.id ?? item.tripId,
     brokerId: item.broker_id ?? null,
     from: item.from ?? trip.from ?? trip.pickup_location ?? trip.origin ?? "",
     to: item.to ?? trip.to ?? trip.dropoff_location ?? trip.destination ?? "",
-    submittedBy: item.sales_name ?? item.submitted_by ?? item.requested_by ?? item.user_name ?? item.user?.name ?? "—",
-    submittedFrom: item.submitted_from ?? item.requested_from ?? item.user_role ?? item.source ?? "—",
+    submittedBy: resolveRequestSubmitter(item, lookups),
+    submittedFrom: resolveRequestSourceLabel(
+      item.submitted_from ?? item.requested_from ?? item.user_role ?? item.source,
+    ),
     date,
     time,
-    changes: buildChanges(item),
+    changes: buildChanges(item, lookups),
     raw: item,
   };
 }
@@ -285,7 +319,7 @@ function normalizeRefundStatus(raw) {
   return normalizeStatus(raw);
 }
 
-function normalizeRefund(item) {
+function normalizeRefund(item, lookups = null) {
   const statusInfo = normalizeRefundStatus(item.status);
   const created = item.date ?? item.created_at ?? "";
 
@@ -316,13 +350,15 @@ function normalizeRefund(item) {
     amountPaid: item.amountPaid,
     totalPrice: item.totalPrice,
     sales: item.sales ?? [],
+    submittedBy: resolveRequestSubmitter(item, lookups),
+    submittedFrom: resolveRequestSourceLabel(item.submitted_from ?? item.source),
     date,
     time,
     raw: item,
   };
 }
 
-function normalizePaymentRequest(item) {
+function normalizePaymentRequest(item, lookups = null) {
   const statusInfo = normalizeStatus(item.status);
   const created = item.created_at ?? "";
 
@@ -338,27 +374,55 @@ function normalizePaymentRequest(item) {
     }
   }
 
+  const senderName = item.sender_name ?? item.senderName ?? "";
+  const rawDriver = item.driver_id ?? item.driver_name;
+  const driverFromLookup = rawDriver != null
+    ? formatApprovalChangeValue("driver_id", rawDriver, lookups)
+    : "—";
+  const driverLabel =
+    senderName ||
+    (driverFromLookup !== "—" ? driverFromLookup : null) ||
+    (rawDriver != null && /^\d+$/.test(String(rawDriver)) ? `سائق #${rawDriver}` : rawDriver) ||
+    "—";
+
+  const transferImageRaw = item.transfer_image ?? item.transfer_image_url ?? "";
+  const detailRows = buildPaymentDetailRows(item, lookups);
+
   return {
     id: item.id,
     type: "طلبات الدفعات",
     status: statusInfo.label,
     statusColor: statusInfo.color,
+    title: paymentRequestTitle(item),
     tripId: item.trip_id,
-    driverName: item.driver_id ?? "—",
+    senderName: senderName || "—",
+    driverName: driverLabel,
     paidAmount: item.paid_amount,
     fromAccount: item.from_account,
     toAccount: item.to_account,
     transferMethod: item.transfer_method,
-    transferImage: item.transfer_image,
+    transferMethodLabel:
+      PAYMENT_TRANSFER_LABELS[String(item.transfer_method ?? "").toLowerCase()] ??
+      item.transfer_method,
+    receiverType: item.receiver_type,
+    paymentType: item.payment_type,
+    tripEditRequestId: item.trip_edit_request_id,
+    receiverName: item.receiver_name,
+    transferImage: transferImageRaw ? normalizeMediaUrl(transferImageRaw) : "",
     paymentDate: item.payment_date,
     notes: item.notes ?? "",
+    detailRows,
+    submittedBy: resolvePaymentCreatedBy(item, lookups),
+    submittedFrom: resolveRequestSourceLabel(
+      item.submitted_from ?? item.requested_from ?? item.source,
+    ),
     date,
     time,
     raw: item,
   };
 }
 
-function normalizePassengerRequest(item) {
+function normalizePassengerRequest(item, lookups = null) {
   const statusInfo = normalizeStatus(item.status ?? item.request_status);
   const created = item.created_at ?? item.date ?? "";
   const actionRaw = String(item.request_type ?? item.action ?? item.type ?? item.operation ?? "add").toLowerCase();
@@ -377,6 +441,7 @@ function normalizePassengerRequest(item) {
   }
 
   const operationDays = parseOperationDays(item.operation_days);
+  const genderDisplay = formatApprovalChangeValue("gender", item.gender, lookups);
 
   return {
     id: item.id ?? item.request_id,
@@ -389,7 +454,7 @@ function normalizePassengerRequest(item) {
     passengerPhone: item.phone ?? item.customer_phone ?? item.customer?.phone ?? "",
     requestKind: isDelete ? "حذف راكب" : "إضافة راكب",
     nationality: item.nationality,
-    gender: item.gender,
+    gender: genderDisplay !== "—" ? genderDisplay : item.gender,
     operationDays,
     departureTime: item.departure_time,
     returnTime: item.return_time,
@@ -398,7 +463,10 @@ function normalizePassengerRequest(item) {
     endLat: item.end_lat,
     endLng: item.end_lng,
     notes: item.notes ?? "",
-    submittedBy: item.submitted_by ?? item.requested_by ?? item.user_name ?? "—",
+    submittedBy: resolveRequestSubmitter(item, lookups),
+    submittedFrom: resolveRequestSourceLabel(
+      item.submitted_from ?? item.requested_from ?? item.source,
+    ),
     date,
     time,
     raw: item,
@@ -476,10 +544,12 @@ export default function ApprovalsPage() {
     setLoading(true);
     setError("");
     try {
-      const [editRes, paymentsData, passengerData, refundsData] = await Promise.all([
-        fetch(`${BASE}/trip-edit-requeststest`, { headers: { Accept: "application/json" } })
-          .then(async (r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+      const [editList, paymentsData, passengerData, refundsData, salesList, driversList, banksList, accountsList] =
+        await Promise.all([
+        fetchPendingTripEditRequests().catch((e) => {
+          console.warn("fetchPendingTripEditRequests:", e);
+          return [];
+        }),
         fetchPaymentRequests({ status: "pending" }).catch((e) => {
           console.warn("fetchPaymentRequests:", e);
           return [];
@@ -492,9 +562,32 @@ export default function ApprovalsPage() {
           console.warn("fetchAllRefunds:", e);
           return [];
         }),
+        fetchSalesList().catch((e) => {
+          console.warn("fetchSalesList:", e);
+          return [];
+        }),
+        fetchAllDrivers().catch((e) => {
+          console.warn("fetchAllDrivers:", e);
+          return [];
+        }),
+        fetchBanks().catch((e) => {
+          console.warn("fetchBanks:", e);
+          return [];
+        }),
+        fetchPlatformAccounts().catch((e) => {
+          console.warn("fetchPlatformAccounts:", e);
+          return [];
+        }),
       ]);
-      const rawEditList = editRes ? parseList(editRes).map(unwrapChangesObject) : [];
+      const lookups = buildApprovalLookups({
+        sales: salesList,
+        drivers: driversList,
+        banks: banksList,
+        accounts: accountsList,
+      });
+      const rawEditList = Array.isArray(editList) ? editList.map(unwrapChangesObject) : [];
       const enrichedEdits = rawEditList.length ? await enrichBrokerWithdrawRequests(rawEditList) : [];
+      await enrichApprovalLookups(enrichedEdits, lookups);
       const pendingEditRefundTripIds = new Set(
         rawEditList
           .filter(
@@ -504,16 +597,25 @@ export default function ApprovalsPage() {
           )
           .map((r) => String(r.trip_id ?? "")),
       );
-      setRequests(enrichedEdits.map(normalizeRequest).filter(isPendingRequest));
-      setPaymentRequests(paymentsData.map(normalizePaymentRequest).filter(isPendingRequest));
-      setPassengerRequests(passengerData.map(normalizePassengerRequest).filter(isPendingRequest));
+      const editById = new Map(rawEditList.map((r) => [String(r.id), r]));
+      setRequests(enrichedEdits.map((item) => normalizeRequest(item, lookups)).filter(isPendingRequest));
+      setPaymentRequests(
+        paymentsData
+          .map((item) =>
+            normalizePaymentRequest(enrichPaymentRequestFromEdit(item, editById), lookups),
+          )
+          .filter(isPendingRequest),
+      );
+      setPassengerRequests(
+        passengerData.map((item) => normalizePassengerRequest(item, lookups)).filter(isPendingRequest),
+      );
       setRefunds(
         refundsData
-          .map(normalizeRefund)
+          .map((item) => normalizeRefund(item, lookups))
           .filter(isPendingRequest)
           .filter((r) => !pendingEditRefundTripIds.has(String(r.tripId ?? r.trip_id ?? ""))),
       );
-      if (!editRes && !paymentsData.length && !passengerData.length && !refundsData.length) {
+      if (!rawEditList.length && !paymentsData.length && !passengerData.length && !refundsData.length) {
         setError("تعذر تحميل الطلبات. يرجى التحقق من اتصال الشبكة.");
       }
     } catch (err) {
@@ -531,16 +633,19 @@ export default function ApprovalsPage() {
   const handleApprove = async (id) => {
     setActionLoading(id);
     try {
-      const r = await fetch(`${BASE}/trip-edit-approve/${id}`, {
-        method: "POST",
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      await r.json();
+      const req = requests.find((r) => String(r.id) === String(id));
+      const raw = req?.raw ?? req;
+      let driverId = resolveDriverIdFromEditRequest(raw);
+      const tripId = req?.tripId ?? raw?.trip_id;
+      if (!driverId && tripId) {
+        driverId = await resolveDriverIdForTrip(tripId);
+      }
+      await approveTripEditRequest(id, { driver_id: driverId, editRequestRow: raw });
+      window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
       fetchAll();
     } catch (err) {
       console.error("handleApprove error:", err);
-      alert("حدث خطأ أثناء الموافقة على الطلب");
+      alert(err.message || "حدث خطأ أثناء الموافقة على الطلب");
     } finally {
       setActionLoading(null);
     }
@@ -549,16 +654,11 @@ export default function ApprovalsPage() {
   const handleReject = async (id) => {
     setActionLoading(id);
     try {
-      const r = await fetch(`${BASE}/trip-edit-reject/${id}`, {
-        method: "POST",
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      await r.json();
+      await rejectTripEditRequest(id);
       fetchAll();
     } catch (err) {
       console.error("handleReject error:", err);
-      alert("حدث خطأ أثناء رفض الطلب");
+      alert(err.message || "حدث خطأ أثناء رفض الطلب");
     } finally {
       setActionLoading(null);
     }
@@ -568,7 +668,18 @@ export default function ApprovalsPage() {
     const key = `payment-${id}`;
     setActionLoading(key);
     try {
-      await approvePaymentRequest(id);
+      const req = paymentRequests.find((r) => String(r.id) === String(id));
+      const tripId = req?.tripId ?? req?.raw?.trip_id;
+      if (!tripId) {
+        alert("معرّف الرحلة غير متوفر في طلب الدفعة");
+        return;
+      }
+      const driverId = await resolveDriverIdForTrip(tripId);
+      if (!driverId) {
+        alert("لا يوجد سائق مسند لهذه الرحلة — لا يمكن إتمام الموافقة");
+        return;
+      }
+      await approvePaymentRequest(id, { driver_id: driverId });
       fetchAll();
     } catch (err) {
       console.error("handleApprovePayment error:", err);
@@ -627,6 +738,7 @@ export default function ApprovalsPage() {
     const q = searchQuery.trim();
     const matchSearch =
       q === "" ||
+      String(r.title ?? "").includes(q) ||
       String(r.submittedBy ?? "").includes(q) ||
       String(r.driverName ?? "").includes(q) ||
       String(r.paidAmount ?? "").includes(q) ||
@@ -648,6 +760,11 @@ export default function ApprovalsPage() {
         : "التغييرات المطلوبة";
     const isBrokerWithdraw = req.type === "سحب عمولة وسيط";
     const isInfoOnlyChanges = isBrokerWithdraw || req.type === "طلب استرداد";
+    const isAssignPaymentLayout =
+      (req.type === "إسناد سائق" || req.type === "تعديل رحلة")
+      && isTripAssignDriverEdit(req.raw);
+    const displayValue = (ch) => (ch.to !== "—" ? ch.to : ch.from);
+
     return (
       <div key={`edit-${req.id}`} className="border border-gray-100 rounded-xl p-4 space-y-3 hover:bg-gray-50/40 transition-colors">
         <div className="flex items-center justify-end gap-2">
@@ -661,14 +778,14 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
-        <div className="text-right">
+        <div className="text-right space-y-1">
           {req.tripId && (
-            <p className="text-sm font-bold text-gray-800">
+            <p className={`${isAssignPaymentLayout ? "text-base font-bold text-gray-900" : "text-sm font-bold text-gray-800"}`}>
               رحلة #{req.tripId}
               {isBrokerWithdraw && req.brokerId != null && (
                 <span className="text-xs font-normal text-gray-500 mr-2">• وسيط #{req.brokerId}</span>
               )}
-              {(req.from || req.to) && (
+              {!isAssignPaymentLayout && (req.from || req.to) && (
                 <>
                   {" "}
                   {req.from}
@@ -678,41 +795,71 @@ export default function ApprovalsPage() {
               )}
             </p>
           )}
-          <div className="flex items-center justify-end gap-2 mt-1 text-xs text-gray-400 flex-wrap">
-            {req.type === "طلب استرداد" ? (
-              <span>مقدم الطلب: {req.submittedBy}</span>
-            ) : (
-              <span>مقدم من: {req.submittedFrom} ({req.submittedBy})</span>
-            )}
-            {(req.date || req.time) && (
-              <>
-                <span className="text-gray-300">•</span>
+          {isAssignPaymentLayout ? (
+            <RequestSubmitterLine name={req.submittedBy} source={req.submittedFrom} />
+          ) : (
+            <RequestSubmitterLine
+              name={req.submittedBy}
+              source={req.submittedFrom}
+              className="text-xs text-gray-500 text-right mt-1"
+            />
+          )}
+          {(req.date || req.time) && (
+            <p className={`text-right ${isAssignPaymentLayout ? "text-sm text-gray-600" : "text-xs text-gray-400 mt-1"}`}>
+              {isAssignPaymentLayout ? (
+                <>
+                  <span className="text-gray-500">تاريخ الطلب : </span>
+                  <span className="tabular-nums" dir="ltr">
+                    {[req.date, req.time].filter(Boolean).join(" — ")}
+                  </span>
+                </>
+              ) : (
                 <span>{req.date}{req.time && ` • ${req.time}`}</span>
-              </>
-            )}
-          </div>
+              )}
+            </p>
+          )}
         </div>
 
-        <div className="bg-gray-50 rounded-xl p-3 space-y-1.5">
-          <p className="text-xs font-semibold text-gray-500 text-right mb-2">{changesTitle}</p>
+        <div className={`bg-gray-50 rounded-xl text-right ${isAssignPaymentLayout ? "p-4 space-y-1.5" : "p-3 space-y-1.5"}`}>
+          {!isAssignPaymentLayout && (
+            <p className="text-xs font-semibold text-gray-500 mb-2">{changesTitle}</p>
+          )}
           {req.changes.length > 0 ? (
-            req.changes.map((ch, ci) => (
-              <div key={ci} className="flex items-center justify-end gap-2 text-xs">
-                {isInfoOnlyChanges ? (
-                  <>
-                    <span className="text-gray-800 font-medium">{ch.to}</span>
-                    <span className="text-gray-500 font-medium">{ch.label}:</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-green-600 font-medium">{ch.to}</span>
-                    <span className="text-gray-300">←</span>
-                    <span className="text-red-400 line-through">{ch.from}</span>
-                    <span className="text-gray-500 font-medium">{ch.label}:</span>
-                  </>
-                )}
-              </div>
-            ))
+            isAssignPaymentLayout ? (
+              <>
+                {req.changes.map((ch, ci) => {
+                  const value = displayValue(ch);
+                  if (!value || value === "—") return null;
+                  const highlight = ch.label === "المبلغ المدفوع";
+                  return (
+                    <PaymentDetailLine
+                      key={`${ch.label}-${ci}`}
+                      label={ch.label}
+                      value={value}
+                      highlight={highlight}
+                    />
+                  );
+                })}
+              </>
+            ) : (
+              req.changes.map((ch, ci) => (
+                <p key={ci} className="text-xs text-gray-800">
+                  {isInfoOnlyChanges ? (
+                    <>
+                      <span className="text-gray-500">{ch.label} : </span>
+                      <span className="font-medium">{ch.to}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-gray-500">{ch.label} : </span>
+                      <span className="text-red-400 line-through">{ch.from}</span>
+                      <span className="text-gray-400 mx-1">←</span>
+                      <span className="text-green-600 font-medium">{ch.to}</span>
+                    </>
+                  )}
+                </p>
+              ))
+            )
           ) : (
             <p className="text-xs text-gray-400 text-right">لا توجد تفاصيل تغيير متاحة</p>
           )}
@@ -750,7 +897,7 @@ export default function ApprovalsPage() {
         <div className="flex items-center justify-end gap-2">
           <span className="text-xs text-gray-400 font-mono">{req.id}#</span>
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${req.statusColor}`}>{req.status}</span>
-          <span className="text-sm font-semibold text-gray-700">طلب دفعة جديدة</span>
+          <span className="text-sm font-semibold text-gray-700">{req.title ?? "طلب دفعة جديدة"}</span>
           <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${config.bg}`}>
             <svg className={`w-4 h-4 ${config.icon}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={config.d} />
@@ -758,49 +905,44 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
-        <div className="text-right">
-          <p className="text-sm font-bold text-gray-800">رحلة #{req.tripId}</p>
-          <div className="flex items-center justify-end gap-2 mt-1 text-xs text-gray-400 flex-wrap">
-            <span>السائق: {req.driverName}</span>
-            {(req.date || req.time) && (
-              <>
-                <span className="text-gray-300">•</span>
-                <span>{req.date}{req.time && ` • ${req.time}`}</span>
-              </>
-            )}
-          </div>
+        <div className="text-right space-y-1">
+          <p className="text-base font-bold text-gray-900">رحلة #{req.tripId}</p>
+          <RequestSubmitterLine name={req.submittedBy} source={req.submittedFrom} />
+          <PaymentDetailLine label="اسم المرسل" value={req.senderName !== "—" ? req.senderName : null} />
+          {(req.date || req.time) && (
+            <p className="text-sm text-gray-600 text-right">
+              <span className="text-gray-500">تاريخ الطلب : </span>
+              <span className="tabular-nums" dir="ltr">
+                {[req.date, req.time].filter(Boolean).join(" — ")}
+              </span>
+            </p>
+          )}
         </div>
 
-        <div className="bg-gray-50 rounded-xl p-3 space-y-1.5 text-xs text-right">
-          <div className="flex justify-between gap-2">
-            <span className="text-gray-800 font-semibold">{fmtMoney(req.paidAmount)} ر.س</span>
-            <span className="text-gray-500">المبلغ المدفوع</span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-gray-800">{req.transferMethod || "—"}</span>
-            <span className="text-gray-500">طريقة التحويل</span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-gray-800 font-mono">{req.fromAccount || "—"}</span>
-            <span className="text-gray-500">من حساب</span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-gray-800 font-mono">{req.toAccount || "—"}</span>
-            <span className="text-gray-500">إلى حساب</span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-gray-800">{req.paymentDate || "—"}</span>
-            <span className="text-gray-500">تاريخ الدفع</span>
-          </div>
-          {req.notes && (
-            <div className="pt-2 border-t border-gray-200">
-              <p className="text-gray-500 mb-1">ملاحظات</p>
-              <p className="text-gray-700 leading-relaxed">{req.notes}</p>
-            </div>
+        <div className="bg-gray-50 rounded-xl p-4 space-y-1.5 text-right">
+          <PaymentDetailLine
+            label="المبلغ المدفوع"
+            value={`${fmtMoney(req.paidAmount)} ر.س`}
+            highlight
+          />
+          {(req.detailRows?.length ? req.detailRows : [
+            { label: "طريقة التحويل", value: req.transferMethodLabel || req.transferMethod },
+            { label: "من حساب", value: req.fromAccount },
+            { label: "إلى حساب", value: req.toAccount },
+            { label: "تاريخ الدفع", value: req.paymentDate },
+          ])
+            .filter((row) => row.label !== "من قام بتسجيل الدفعة" && row.label !== "من وافق على الدفعة")
+            .map((row) =>
+            row.value ? (
+              <PaymentDetailLine key={row.label} label={row.label} value={row.value} />
+            ) : null,
           )}
-          {req.transferImage && (
-            <div className="pt-2 border-t border-gray-200">
-              <p className="text-gray-500 mb-2">صورة إثبات التحويل</p>
+          {req.notes ? (
+            <PaymentDetailLine label="ملاحظات" value={req.notes} />
+          ) : null}
+          {req.transferImage ? (
+            <div className="pt-3 mt-2 border-t border-gray-200 text-right">
+              <p className="text-sm text-gray-500 mb-2">صورة إثبات التحويل :</p>
               <a
                 href={req.transferImage}
                 target="_blank"
@@ -810,11 +952,11 @@ export default function ApprovalsPage() {
                 <img
                   src={req.transferImage}
                   alt="إثبات التحويل"
-                  className="max-h-32 rounded-lg border border-gray-200 object-contain"
+                  className="max-h-36 rounded-lg border border-gray-200 object-contain bg-white"
                 />
               </a>
             </div>
-          )}
+          ) : null}
         </div>
 
         {req.status === "معلق" && canApprove && (
@@ -864,10 +1006,15 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
-        <div className="text-right">
+        <div className="text-right space-y-1">
           <p className="text-sm font-bold text-gray-800">
             رحلة #{req.tripId} — {req.passengerName}
           </p>
+          <RequestSubmitterLine
+            name={req.submittedBy}
+            source={req.submittedFrom}
+            className="text-xs text-gray-500 text-right"
+          />
           <div className="flex items-center justify-end gap-2 mt-1 text-xs text-gray-400 flex-wrap">
             {req.passengerPhone && <span dir="ltr">{req.passengerPhone}</span>}
             {(req.date || req.time) && (
@@ -949,7 +1096,7 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
-        <div className="text-right">
+        <div className="text-right space-y-1">
           <p className="text-sm font-bold text-gray-800">
             رحلة #{req.tripId}
             {(req.from || req.to) && (
@@ -961,6 +1108,11 @@ export default function ApprovalsPage() {
               </>
             )}
           </p>
+          <RequestSubmitterLine
+            name={req.submittedBy}
+            source={req.submittedFrom}
+            className="text-xs text-gray-500 text-right"
+          />
           <div className="flex items-center justify-end gap-2 mt-1 text-xs text-gray-400 flex-wrap">
             <span>السائق: {req.driverName} ({req.driverNumber})</span>
             {(req.date || req.time) && (

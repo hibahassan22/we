@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock, CheckCircle2, XCircle, PauseCircle, Ban, Tag } from "lucide-react";
+import { Clock, CheckCircle2, XCircle, PauseCircle, Ban, Activity } from "lucide-react";
 import { useToast } from "../../lib/toast";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "../ui/AppModal";
 import {
@@ -9,39 +9,36 @@ import {
   updateOfferedTrip,
   buildOfferedTripEditForm,
   resolveTripEditStatus,
+  isKnslStatusValue,
 } from "../../services/tripService.js";
+import { isTerminatedTripStatusValue } from "../../lib/tripWithoutStatus.js";
+import TripKnslSettlementModal from "./TripKnslSettlementModal.jsx";
 
 const STATUS_ICONS = {
+  نشط: { icon: Activity, color: "text-blue-600" },
   "قيد التنفيذ": { icon: Clock, color: "text-blue-600" },
+  تمت: { icon: CheckCircle2, color: "text-emerald-500" },
   تم: { icon: CheckCircle2, color: "text-emerald-500" },
   ملغية: { icon: XCircle, color: "text-red-500" },
+  متكنسلة: { icon: Ban, color: "text-rose-600" },
   كنسل: { icon: Ban, color: "text-rose-600" },
   معلقة: { icon: PauseCircle, color: "text-amber-600" },
-  موقوفة: { icon: Ban, color: "text-gray-500" },
-  معروضة: { icon: Tag, color: "text-purple-500" },
 };
 
 const OFFERED_STATUS_ICONS = {
-  pending: STATUS_ICONS.معلقة,
-  offered: STATUS_ICONS.معروضة,
-  completed: STATUS_ICONS.تم,
+  on_hold: STATUS_ICONS.معلقة,
+  pending: STATUS_ICONS.نشط,
+  completed: STATUS_ICONS.تمت,
+  terminated: STATUS_ICONS.متكنسلة,
   cancelled: STATUS_ICONS.ملغية,
-  cancel: STATUS_ICONS.كنسل,
 };
 
-/**
- * TripChangeStatusModal
- * Props:
- *   isOpen       {boolean}
- *   onClose      {() => void}
- *   trip         {Object}
- *   onSuccess    {(updatedTrip) => void}
- */
 export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess }) {
   const toast = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [selected, setSelected] = useState("قيد التنفيذ");
+  const [selected, setSelected] = useState("نشط");
   const [reason, setReason] = useState("");
+  const [knslModalOpen, setKnslModalOpen] = useState(false);
   const originalRef = useRef(null);
 
   const isOfferedTrip = Boolean(trip?._supportsAddPayment);
@@ -53,15 +50,31 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
     if (isOfferedTrip) {
       setSelected(resolveTripEditStatus(trip));
     } else {
-      const current = trip.trip_status ?? trip.status ?? "قيد التنفيذ";
+      const current = trip.trip_status ?? trip.status ?? "نشط";
       const known = TRIP_STATUS_OPTIONS.some((o) => o.value === current);
-      setSelected(known ? current : "قيد التنفيذ");
+      const legacyMap = {
+        "قيد التنفيذ": "نشط",
+        تم: "تمت",
+        كنسل: "متكنسلة",
+        موقوفة: "معلقة",
+        معلقة: "معلقة",
+        ملغية: "ملغية",
+      };
+      const resolved = legacyMap[current] ?? current;
+      setSelected(
+        known ? resolved : TRIP_STATUS_OPTIONS.some((o) => o.value === resolved) ? resolved : "نشط",
+      );
     }
     setReason("");
+    setKnslModalOpen(false);
   }, [isOpen, trip, isOfferedTrip]);
 
   const handleSubmit = async () => {
     if (!trip?.id) return;
+    if (isKnslStatusValue(selected)) {
+      setKnslModalOpen(true);
+      return;
+    }
     setIsSubmitting(true);
     try {
       if (isOfferedTrip) {
@@ -69,13 +82,30 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
           trip.id,
           { ...originalRef.current, status: selected },
           originalRef.current,
+          trip,
         );
-        toast.success(result?.message || "تم تغيير حالة الرحلة بنجاح");
+        if (result?.pendingApproval) {
+          toast.success(
+            result.message
+              || "تم إرسال الطلب لمركز الموافقات — بعد الموافقة يُرجع المدفوع لرصيد السائق",
+          );
+        } else {
+          toast.success(result?.message || "تم تغيير حالة الرحلة بنجاح");
+        }
         onSuccess?.(result?.trip ?? result);
       } else {
         const updated = await updateTripStatus(trip, selected, reason);
-        toast.success("تم تغيير حالة الرحلة بنجاح");
-        onSuccess?.(updated);
+        if (updated?.pendingApproval) {
+          toast.success(
+            updated.message
+              || "تم إرسال الطلب لمركز الموافقات — بعد الموافقة يُرجع المدفوع لرصيد السائق",
+          );
+        } else if (isTerminatedTripStatusValue(selected)) {
+          toast.success("تم تغيير الحالة إلى متكنسلة");
+        } else {
+          toast.success("تم تغيير حالة الرحلة بنجاح");
+        }
+        onSuccess?.(updated?.trip ?? updated);
       }
       onClose();
     } catch (err) {
@@ -101,8 +131,8 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
       <div className="space-y-2 mb-4">
         {statusOptions.map(({ value, label }) => {
           const meta = isOfferedTrip
-            ? (OFFERED_STATUS_ICONS[value] ?? STATUS_ICONS["قيد التنفيذ"])
-            : (STATUS_ICONS[value] ?? STATUS_ICONS["قيد التنفيذ"]);
+            ? (OFFERED_STATUS_ICONS[value] ?? STATUS_ICONS.نشط)
+            : (STATUS_ICONS[value] ?? STATUS_ICONS.نشط);
           const Icon = meta.icon;
           const isActive = selected === value;
           return (
@@ -110,7 +140,12 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
               key={value}
               type="button"
               disabled={isSubmitting}
-              onClick={() => setSelected(value)}
+              onClick={() => {
+                setSelected(value);
+                if (isKnslStatusValue(value)) {
+                  setKnslModalOpen(true);
+                }
+              }}
               className={`w-full flex items-center gap-3 border rounded-xl p-3 text-right transition-colors disabled:opacity-50 ${
                 isActive ? "border-[#c9a84c] bg-[#fffcf5]" : "border-gray-200 hover:bg-gray-50"
               }`}
@@ -128,6 +163,11 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
           );
         })}
       </div>
+      {(isTerminatedTripStatusValue(selected) || selected === "terminated") && (
+        <p className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded-xl px-3 py-2 text-right mb-3">
+          عند الموافقة في مركز الموافقات يُرجع المبلغ المدفوع (من العمولة) إلى رصيد السائق تلقائياً.
+        </p>
+      )}
       {!isOfferedTrip && (
         <ModalField label="سبب التغيير">
           <textarea
@@ -142,12 +182,24 @@ export default function TripChangeStatusModal({ isOpen, onClose, trip, onSuccess
       )}
       <div className="mt-5">
         <ModalActions
-          primaryLabel="تأكيد التغيير"
+          primaryLabel={isKnslStatusValue(selected) ? "متابعة التسوية" : "تأكيد التغيير"}
           onPrimary={handleSubmit}
           onSecondary={onClose}
           isSubmitting={isSubmitting}
         />
       </div>
+
+      <TripKnslSettlementModal
+        isOpen={knslModalOpen}
+        onClose={() => setKnslModalOpen(false)}
+        trip={trip}
+        isOfferedTrip={isOfferedTrip}
+        reason={reason}
+        onSuccess={(updated) => {
+          onSuccess?.(updated);
+          onClose();
+        }}
+      />
     </AppModal>
   );
 }

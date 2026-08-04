@@ -1,7 +1,7 @@
 const DAY_ID_TO_LABEL = {
   sat: "السبت",
   sun: "الأحد",
-  mon: "الاثنين",
+  mon: "الإثنين",
   tue: "الثلاثاء",
   wed: "الأربعاء",
   thu: "الخميس",
@@ -13,7 +13,7 @@ export function mapOperationDays(dayIds = []) {
 }
 
 export function mapTripType(passengers) {
-  return passengers === "group" ? "جماعي" : "فردي";
+  return passengers === "group" ? "جماعى" : "فردى";
 }
 
 export function mapRouteType(routeType) {
@@ -28,9 +28,25 @@ export function mapSubscriptionType(subType) {
   return subType === "monthly" ? "شهري" : "مرة واحدة";
 }
 
+const CAR_SIZE_TO_API = {
+  small: "صغيرة",
+  medium: "متوسطه",
+  large: "كبيرة",
+};
+
 export function mapVehicleSize(carSize) {
-  const map = { small: "صغيرة", medium: "متوسطه", large: "كبيرة" };
-  return map[carSize] ?? carSize;
+  if (!carSize) return "كبيرة";
+  const key = String(carSize).toLowerCase();
+  if (CAR_SIZE_TO_API[key]) return CAR_SIZE_TO_API[key];
+  const raw = String(carSize).trim();
+  if (raw === "صغيرة" || raw === "متوسطه" || raw === "كبيرة") return raw;
+  return "كبيرة";
+}
+
+export function calcOurCommission15(priceVal) {
+  const n = Number(priceVal);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return String(Math.round(n * 0.15 * 100) / 100);
 }
 
 export function formatApiTime(value) {
@@ -41,7 +57,7 @@ export function formatApiTime(value) {
   return v;
 }
 
-export function buildPrimaryPassenger({
+function buildPassengerBody({
   customerId,
   fullName,
   nationality,
@@ -52,35 +68,45 @@ export function buildPrimaryPassenger({
   toCoords,
   departureTime,
   returnTime,
-  routeType,
-  direction,
+  notes,
 }) {
   const passenger = {
     customer_id: Number(customerId),
-    full_name: fullName,
+    full_name: String(fullName ?? "").trim(),
     nationality: nationality || "سعودي",
     gender: gender || "ذكر",
+    operation_days: operationDays ?? [],
   };
 
   if (phone) passenger.phone = phone;
 
-  if (routeType === "multi" || direction === "both") {
-    passenger.operation_days = operationDays;
-    if (fromCoords) {
-      passenger.start_lat = fromCoords.lat;
-      passenger.start_lng = fromCoords.lng;
-    }
-    if (toCoords) {
-      passenger.end_lat = toCoords.lat;
-      passenger.end_lng = toCoords.lng;
-    }
-    const dep = formatApiTime(departureTime);
-    const ret = formatApiTime(returnTime);
-    if (dep) passenger.departure_time = dep;
-    if (ret) passenger.return_time = ret;
+  if (fromCoords) {
+    passenger.start_lat = fromCoords.lat;
+    passenger.start_lng = fromCoords.lng;
+  }
+  if (toCoords) {
+    passenger.end_lat = toCoords.lat;
+    passenger.end_lng = toCoords.lng;
+  }
+
+  const dep = formatApiTime(departureTime);
+  const ret = formatApiTime(returnTime);
+  if (dep) passenger.departure_time = dep;
+  passenger.return_time = ret ?? null;
+
+  if (notes != null && String(notes).trim() !== "") {
+    passenger.notes = String(notes).trim();
   }
 
   return passenger;
+}
+
+export function buildPrimaryPassenger(params) {
+  return buildPassengerBody(params);
+}
+
+export function buildTripPassengerEntry(params) {
+  return buildPassengerBody(params);
 }
 
 export function buildTripCreatePayload(form) {
@@ -125,7 +151,7 @@ export function buildTripCreatePayload(form) {
   if (form.brokerId) payload.broker_id = Number(form.brokerId) || form.brokerId;
 
   if (form.customerId && form.clientName) {
-    payload["الراكب الاساسي"] = buildPrimaryPassenger({
+    payload["الراكب الاساسى"] = buildPrimaryPassenger({
       customerId: form.customerId,
       fullName: form.clientName,
       nationality: form.nationality,
@@ -136,10 +162,26 @@ export function buildTripCreatePayload(form) {
       toCoords: form.toCoords,
       departureTime: form.departureTime,
       returnTime: form.returnTime,
-      routeType: form.routeType,
-      direction: form.direction,
+      notes: form.primaryPassengerNotes,
     });
   }
+
+  const extraList = Array.isArray(form.extraPassengers) ? form.extraPassengers : [];
+  payload.trip_passengers = extraList.map((p) => buildTripPassengerEntry({
+    customerId: p.customerId,
+    fullName: p.fullName,
+    nationality: p.nationality,
+    gender: p.gender,
+    operationDays: p.operationDays ?? operationDays,
+    fromCoords: p.fromCoords ?? form.fromCoords,
+    toCoords: p.toCoords ?? form.toCoords,
+    departureTime: p.departureTime ?? form.departureTime,
+    returnTime: p.returnTime ?? form.returnTime,
+    notes: p.notes,
+  }));
+
+  payload.trip_stops = Array.isArray(form.tripStops) ? form.tripStops : [];
+  payload.trip_exceptions = Array.isArray(form.tripExceptions) ? form.tripExceptions : [];
 
   return payload;
 }

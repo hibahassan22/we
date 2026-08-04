@@ -1,11 +1,13 @@
 import * as XLSX from "xlsx";
 
+import { offeredTripStatusBadge } from "./tripWithoutStatus.js";
+
 const OFFERED_STATUS_LABELS = {
-  pending: "معلقة",
-  offered: "معروضة",
-  completed: "تم",
+  on_hold: "معلقة",
+  pending: "نشط",
+  completed: "تمت",
+  terminated: "متكنسلة",
   cancelled: "ملغية",
-  cancel: "كنسل",
 };
 
 function cell(value) {
@@ -43,7 +45,10 @@ function passengerPhone(trip) {
 /** صف تصدير رحلة — نفس البيانات المعروضة في الكارت */
 export function tripToExportRow(trip, variant = "driver") {
   const offeredLabel =
-    OFFERED_STATUS_LABELS[trip?.status] ?? trip?.status ?? "—";
+    OFFERED_STATUS_LABELS[trip?.status]
+    ?? offeredTripStatusBadge(trip?.status).label
+    ?? trip?.status
+    ?? "—";
   const status = variant === "offered" ? offeredLabel : (trip?.trip_status ?? "—");
 
   return {

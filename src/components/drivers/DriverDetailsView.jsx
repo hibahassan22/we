@@ -19,11 +19,12 @@ import {
   getDriverAvatarUrl,
 } from "../../lib/driverMedia";
 import { statusButtonClass, isSameDriverStatus, resolveDriverStatusId } from "../../lib/driverStatuses";
+import { getDriverBankingData } from "../../lib/driverBanking.js";
 import { usePermissions } from "../../hooks/usePermissions.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import ExportColumnsModal from "../ExportColumnsModal.jsx";
-import ColVisibilityToggle from "../ui/ColVisibilityToggle";
+import DriverWalletWithdrawModal from "./DriverWalletWithdrawModal.jsx";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -217,26 +218,33 @@ function DriverDocumentsGrid({ driver }) {
 }
 
 const TRIP_STATUS = {
-  completed: { label: "مكتملة", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
-  in_progress: { label: "قيد التنفيذ", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
-  progress: { label: "قيد التنفيذ", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
-  cancelled: { label: "ملغاة", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
-  كنسل: { label: "كنسل", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "cancel" },
-  cancel: { label: "كنسل", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "cancel" },
-  pending: { label: "معلقة", cls: "bg-gray-400 text-white", cardCls: "text-gray-600", key: "pending" },
-  offered: { label: "معروضة", cls: "bg-amber-600 text-white", cardCls: "text-amber-600", key: "offered" },
-  تم: { label: "مكتملة", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
-  "قيد التنفيذ": { label: "قيد التنفيذ", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
-  ملغاة: { label: "ملغاة", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
-  ملغية: { label: "ملغاة", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
-  معلقة: { label: "معلقة", cls: "bg-gray-400 text-white", cardCls: "text-gray-600", key: "pending" },
-  معروضة: { label: "معروضة", cls: "bg-amber-600 text-white", cardCls: "text-amber-600", key: "offered" },
+  completed: { label: "تمت", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
+  in_progress: { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  progress: { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  active: { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  terminated: { label: "متكنسلة", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "terminated" },
+  cancelled: { label: "ملغية", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
+  متكنسلة: { label: "متكنسلة", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "terminated" },
+  knsl: { label: "متكنسلة", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "terminated" },
+  كنسل: { label: "متكنسلة", cls: "bg-rose-700 text-white", cardCls: "text-rose-700", key: "terminated" },
+  cancel: { label: "ملغية", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
+  on_hold: { label: "معلقة", cls: "bg-amber-600 text-white", cardCls: "text-amber-600", key: "on_hold" },
+  pending: { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  offered: { label: "—", cls: "bg-gray-300 text-gray-700", cardCls: "text-gray-600", key: "offered" },
+  تم: { label: "تمت", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
+  تمت: { label: "تمت", cls: "bg-green-600 text-white", cardCls: "text-green-600", key: "completed" },
+  "قيد التنفيذ": { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  نشط: { label: "نشط", cls: "bg-blue-600 text-white", cardCls: "text-blue-600", key: "in_progress" },
+  ملغاة: { label: "ملغية", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
+  ملغية: { label: "ملغية", cls: "bg-red-600 text-white", cardCls: "text-red-600", key: "cancelled" },
+  معلقة: { label: "معلقة", cls: "bg-amber-600 text-white", cardCls: "text-amber-600", key: "on_hold" },
+  معروضة: { label: "—", cls: "bg-gray-300 text-gray-700", cardCls: "text-gray-600", key: "offered" },
 };
 
 const STATUS_SUMMARY_ORDER = [
   { key: "completed", label: "مكتملة", cardCls: "text-green-600" },
-  { key: "cancelled", label: "ملغاة", cardCls: "text-red-600" },
-  { key: "cancel", label: "كنسل", cardCls: "text-rose-700" },
+  { key: "cancelled", label: "ملغية", cardCls: "text-red-600" },
+  { key: "terminated", label: "متكنسلة", cardCls: "text-rose-700" },
   { key: "in_progress", label: "قيد التنفيذ", cardCls: "text-blue-600" },
   { key: "pending", label: "معلقة", cardCls: "text-gray-600" },
   { key: "offered", label: "معروضة", cardCls: "text-amber-600" },
@@ -245,12 +253,12 @@ const STATUS_SUMMARY_ORDER = [
 function normalizeTripStatusKey(raw) {
   const s = String(raw ?? "").toLowerCase().trim();
   if (!s) return "unknown";
-  if (s === "تم" || s === "completed" || s === "done" || s === "finished" || s === "complete" || s === "مكتملة") return "completed";
-  if (s === "كنسل" || s === "cancel" || s === "knsl") return "cancel";
-  if (s === "cancelled" || s === "canceled" || s.includes("cancel") || s.includes("الغاء") || s.includes("إلغاء") || s === "ملغاة" || s === "ملغي" || s === "ملغية") return "cancelled";
-  if (s === "in_progress" || s === "progress" || s === "جارية" || s === "قيد التنفيذ") return "in_progress";
+  if (s === "تم" || s === "تمت" || s === "completed" || s === "done" || s === "finished" || s === "complete" || s === "مكتملة") return "completed";
+  if (s === "terminated" || s === "متكنسلة" || s === "knsl" || s === "كنسل") return "terminated";
+  if (s === "cancelled" || s === "ملغية" || s === "ملغاة" || s === "ملغي" || s === "cancel") return "cancelled";
+  if (s === "on_hold" || s === "معلقة" || s === "معلق" || s === "suspended") return "on_hold";
+  if (s === "in_progress" || s === "progress" || s === "active" || s === "pending" || s === "نشط" || s === "جارية" || s === "قيد التنفيذ") return "in_progress";
   if (s === "offered" || s === "معروضة") return "offered";
-  if (s === "pending" || s === "معلق" || s === "معلقة" || s === "بانتظار") return "pending";
   const mapped = TRIP_STATUS[raw]?.key ?? TRIP_STATUS[s]?.key;
   return mapped || "other";
 }
@@ -309,7 +317,7 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
   useEffect(() => { setPage(1); }, [trips.length]);
 
   const statusCounts = useMemo(() => {
-    const counts = { completed: 0, cancelled: 0, in_progress: 0, pending: 0, offered: 0, other: 0 };
+    const counts = { completed: 0, cancelled: 0, terminated: 0, in_progress: 0, pending: 0, offered: 0, other: 0 };
     trips.forEach((trip) => {
       const key = normalizeTripStatusKey(trip.trip_status ?? trip.status);
       if (counts[key] != null) counts[key] += 1;
@@ -543,7 +551,10 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
         onClose={() => setPaymentModal({ open: false, tripId: null, tripTotalPrice: "" })}
         tripId={paymentModal.tripId}
         tripTotalPrice={paymentModal.tripTotalPrice}
-        onSuccess={() => loadTrips()}
+        onSuccess={() => {
+          loadTrips();
+          onFinancialRefresh?.();
+        }}
       />
 
       <TripDetailModal
@@ -1510,14 +1521,17 @@ export default function DriverDetailsView({
   statusChanging = false,
   violRefreshKey = 0,
   tripsRefreshKey = 0,
+  onFinancialRefresh,
 }) {
   const [activeTab, setActiveTab] = useState("personal");
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const { can } = usePermissions();
   const canEdit = can(PERMISSIONS.DRIVERS_EDIT);
   const canDelete = can(PERMISSIONS.DRIVERS_DELETE);
   const canChangeStatus = can(PERMISSIONS.DRIVERS_SUSPEND) || can(PERMISSIONS.DRIVERS_EDIT);
 
   const d = normalizeDriverMedia(driver);
+  const driverBanking = useMemo(() => getDriverBankingData(d), [d]);
   const fullName = [d?.name, d?.last_name].filter(Boolean).join(" ");
   const avatarUrl = getDriverAvatarUrl(d);
   const currentStatusId = resolveDriverStatusId(d, statuses);
@@ -1547,6 +1561,41 @@ export default function DriverDetailsView({
         <span>العودة إلى السائقين</span>
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
       </button>
+
+      {/* رصيد السائق */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-l from-[#f9f6f0] to-white border border-[#e8dfc8] rounded-2xl px-5 py-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab("personal")}
+          className={`text-base sm:text-lg font-bold tabular-nums ${
+            driverBanking.isDebtor ? "text-red-600" : "text-[#1a5c2e]"
+          }`}
+        >
+          رصيده: {driverBanking.balance.toLocaleString("ar-SA")} ر.س
+        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => setWithdrawOpen(true)}
+            className="bg-[#c9a84c] hover:bg-[#b8973f] text-white text-sm font-bold px-6 py-2.5 rounded-xl shadow-sm transition-colors"
+          >
+            استرداد
+          </button>
+        )}
+      </div>
+
+      <DriverWalletWithdrawModal
+        isOpen={withdrawOpen}
+        onClose={() => setWithdrawOpen(false)}
+        driverId={driverId}
+        driverName={fullName}
+        driverPhone={d?.phone}
+        walletBalance={driverBanking.balance}
+        onSuccess={() => {
+          onFinancialRefresh?.();
+          window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
+        }}
+      />
 
       {/* Profile Card */}
       <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
@@ -1635,7 +1684,7 @@ export default function DriverDetailsView({
             <div className="space-y-4">
               <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm space-y-3">
                 <h3 className="text-sm font-bold text-[#c9a84c]">المعلومات المالية</h3>
-                {[["اسم البنك", d?.bank_name], ["صاحب الحساب", d?.account_owner || d?.account_holder_name], ["رقم حساب السائق", d?.bank_account_number || d?.driver_bank_account_number], ["الآيبان", d?.iban], ["رصيد المحفظة", d?.wallet_balance != null ? `${Number(d.wallet_balance).toLocaleString("ar-SA")} ر.س` : null], ["الحالة البنكية", d?.bank_status || d?.banking_status]].map(([label, value]) => (
+                {[["اسم البنك", d?.bank_name], ["صاحب الحساب", d?.account_owner || d?.account_holder_name], ["رقم حساب السائق", d?.bank_account_number || d?.driver_bank_account_number], ["الآيبان", d?.iban], ["رصيد المحفظة", `${driverBanking.balance.toLocaleString("ar-SA")} ر.س`], ["الحالة البنكية", driverBanking.bankingStatus]].map(([label, value]) => (
                   <div key={label} className="flex justify-between border-b border-gray-50 pb-2 text-sm">
                     <span className="text-gray-400">{label}</span>
                     <span className="text-gray-700 font-medium" dir={label === "رقم حساب السائق" || label === "الآيبان" ? "ltr" : undefined}>{value || "—"}</span>

@@ -95,7 +95,7 @@ export function extractTripPayments(trips = []) {
   return rows.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
 }
 
-function salesIdsOnTrip(trip) {
+export function salesIdsOnTrip(trip) {
   const ids = new Set();
   if (trip?.sales_id != null && trip.sales_id !== "") ids.add(String(trip.sales_id));
   const arr = trip?.sales_ids ?? trip?.salesIds;
@@ -139,21 +139,23 @@ function tripBrokerCommission(trip) {
 function normalizeTripStatus(raw) {
   const s = String(raw ?? "").toLowerCase().trim();
   if (!s) return "pending";
-  if (s === "تم" || s === "completed" || s === "done" || s === "finished" || s === "complete") return "completed";
-  if (s === "cancelled" || s === "canceled" || s === "ملغاة" || s === "ملغي" || s === "ملغية") return "cancelled";
-  if (s === "cancel" || s.includes("cancel") || s.includes("الغاء") || s.includes("إلغاء")) return "cancelled";
-  if (s === "in_progress" || s === "progress" || s === "جارية" || s === "قيد التنفيذ") return "in_progress";
+  if (s === "تم" || s === "تمت" || s === "completed" || s === "done" || s === "finished" || s === "complete") return "completed";
+  if (s === "on_hold" || s === "معلقة" || s === "معلق" || s === "suspended") return "on_hold";
+  if (s === "terminated" || s === "متكنسلة" || s === "knsl" || s === "كنسل") return "terminated";
+  if (s === "cancelled" || s === "ملغية" || s === "ملغاة" || s === "cancel") return "cancelled";
+  if (s === "in_progress" || s === "progress" || s === "active" || s === "pending" || s === "نشط" || s === "جارية" || s === "قيد التنفيذ") return "in_progress";
   if (s === "offered" || s === "معروضة") return "offered";
-  if (s === "pending" || s === "معلق" || s === "معلقة" || s === "بانتظار") return "pending";
   return s;
 }
 
 export const TRIP_STATUS_LABELS = {
   الكل: "الكل",
   completed: "تمت",
-  cancelled: "ملغاة",
-  pending: "معلّقة",
-  in_progress: "جارية",
+  terminated: "متكنسلة",
+  cancelled: "ملغية",
+  on_hold: "معلقة",
+  pending: "نشط",
+  in_progress: "نشط",
   offered: "معروضة",
 };
 

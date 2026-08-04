@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { useGlobalSearch } from "../../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../../lib/searchUtils";
-import { fetchAllRefunds } from "../../services/refundService";
+import { fetchMergedApprovedRefunds } from "../../services/refundService";
 import RefundHandleModal from "../approvals/RefundHandleModal";
 
 const REQUEST_TYPES = {
@@ -192,8 +192,12 @@ function RefundsList({ rows, loading, onRefresh }) {
               className="bg-white border border-gray-100 rounded-2xl p-4 text-right space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
-                <StatusBadge pending={pending} />
-                <p className="text-sm font-bold text-gray-800">رحلة #{r.tripId ?? r.trip_id}</p>
+                <StatusBadge pending={pending} pendingLabel="معلق" doneLabel={r.isDriverBalanceRefund ? "معتمد — رصيد سائق" : "تمت المعالجة"} />
+                <p className="text-sm font-bold text-gray-800">
+                  {r.isDriverBalanceRefund
+                    ? `سائق: ${r.driverName ?? r.driverId ?? "—"}`
+                    : `رحلة #${r.tripId ?? r.trip_id}`}
+                </p>
               </div>
               <p className="text-xs text-gray-500">{r.refund_reason ?? r.reason ?? "—"}</p>
               <p className="text-sm font-semibold text-gray-800">
@@ -242,8 +246,8 @@ export default function AccountRequestsPage() {
       if (type === "withdrawal") {
         setWithdrawals(MOCK_WITHDRAWALS);
       } else if (type === "refund") {
-        const data = await fetchAllRefunds().catch(() => []);
-        setRefunds(Array.isArray(data) ? data : []);
+        const merged = await fetchMergedApprovedRefunds().catch(() => []);
+        setRefunds(Array.isArray(merged) ? merged : []);
       }
     } finally {
       setLoading(false);
@@ -271,6 +275,9 @@ export default function AccountRequestsPage() {
       filterByGlobalSearch(refunds, searchQuery, (r) => [
         r.tripId,
         r.trip_id,
+        r.driverName,
+        r.driverId,
+        r.isDriverBalanceRefund ? "استرداد رصيد" : "",
         r.refund_reason,
         r.reason,
         String(r.proposed_refund_amount ?? r.proposedAmount ?? ""),

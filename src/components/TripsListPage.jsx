@@ -22,19 +22,14 @@ import { bannerImage } from '../lib/images.js';
 import { filterByGlobalSearch } from '../lib/searchUtils';
 import { saveTripPayment } from "../lib/tripPaymentProofs.js";
 import { useToast } from '../lib/toast.jsx';
-import { fetchAllTripsForList, fetchOfferedTripsList, normalizeWithoutDriverTrip, fetchTripsHasDriverMap, hasAssignedDriver, deleteTripWithoutDriver } from "../services/tripService.js";
+import { fetchAllTripsForList, fetchOfferedTripsList, normalizeWithoutDriverTrip, fetchTripsHasDriverMap, hasAssignedDriver, deleteTripWithoutDriver, resolveTripCustomerPhone } from "../services/tripService.js";
 import { usePermissions } from '../hooks/usePermissions.js';
 import { PERMISSIONS } from '../lib/permissions.js';
 import { exportToExcel, tripToExportRow } from '../lib/exportExcel.js';
 import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from '../lib/tripMapLocation.js';
 
-const OFFERED_STATUS_MAP = {
-    pending: { label: "معلقة", color: "bg-amber-600" },
-    offered: { label: "معروضة", color: "bg-[#c9a84c]" },
-    completed: { label: "تم", color: "bg-green-600" },
-    cancelled: { label: "ملغية", color: "bg-red-600" },
-    cancel: { label: "كنسل", color: "bg-rose-700" },
-};
+import { assignedTripStatusListBadge, getTripListStatusFilterLabel } from "../lib/tripWithoutStatus.js";
+import { TRIP_STATUS_OPTIONS } from "../services/tripService.js";
 
 function TripTypeTabs({ active, onChange, driverCount, offeredCount, showDriver, showOffered }) {
     const tabs = [
@@ -115,6 +110,7 @@ const TripsLog = () => {
     const [tripsLoading, setTripsLoading] = useState(false);
     const [tripsError, setTripsError] = useState(null);
     const [activeList, setActiveList] = useState(null);
+    const [statusFilter, setStatusFilter] = useState("");
     const [driverStatusMap, setDriverStatusMap] = useState({});
     const { searchQuery } = useGlobalSearch();
     const { can } = usePermissions();
@@ -134,7 +130,7 @@ const TripsLog = () => {
     const canOfferedEdit = canAdsEdit;
     const canOfferedPublish = canAdsPublish;
 
-    const filteredTrips = useMemo(
+    const searchFilteredTrips = useMemo(
         () => filterByGlobalSearch(trips, searchQuery, (trip) => {
             const driverName = trip.driver ? `${trip.driver.name} ${trip.driver.last_name ?? ''}`.trim() : '';
             const salesNames = trip.sales?.map((s) => s.name).join(' ') ?? '';
@@ -156,7 +152,7 @@ const TripsLog = () => {
         [trips, searchQuery]
     );
 
-    const filteredOfferedTrips = useMemo(
+    const searchFilteredOfferedTrips = useMemo(
         () => filterByGlobalSearch(offeredTrips, searchQuery, (trip) => {
             const driverName = trip.driver ? `${trip.driver.name} ${trip.driver.last_name ?? ''}`.trim() : '';
             const salesNames = trip.sales?.map((s) => s.name).join(' ') ?? '';
@@ -175,6 +171,20 @@ const TripsLog = () => {
         }),
         [offeredTrips, searchQuery]
     );
+
+    const filteredTrips = useMemo(() => {
+        if (!statusFilter) return searchFilteredTrips;
+        return searchFilteredTrips.filter(
+            (trip) => getTripListStatusFilterLabel(trip.trip_status) === statusFilter,
+        );
+    }, [searchFilteredTrips, statusFilter]);
+
+    const filteredOfferedTrips = useMemo(() => {
+        if (!statusFilter) return searchFilteredOfferedTrips;
+        return searchFilteredOfferedTrips.filter(
+            (trip) => getTripListStatusFilterLabel(trip.trip_status ?? trip.status) === statusFilter,
+        );
+    }, [searchFilteredOfferedTrips, statusFilter]);
 
     const totalTripsCount = useMemo(
         () => filteredTrips.length + filteredOfferedTrips.length,
@@ -264,22 +274,8 @@ const TripsLog = () => {
 
     const renderTripCard = (trip, index, { variant = "driver" } = {}) => {
         const tripId = `#${trip.id}`;
-        const statusColorMap = {
-            'تم': 'bg-green-600',
-            'قيد التنفيذ': 'bg-blue-600',
-            'ملغية': 'bg-red-600',
-            'كنسل': 'bg-rose-700',
-            'معلقة': 'bg-amber-600',
-            'موقوفة': 'bg-gray-400',
-            'معروضة': 'bg-purple-600',
-        };
-        const offeredSt = OFFERED_STATUS_MAP[trip.status] ?? { label: trip.status ?? "—", color: "bg-gray-500" };
-        const status = variant === "offered"
-            ? offeredSt.label
-            : (trip.trip_status ?? "—");
-        const statusColor = variant === "offered"
-            ? offeredSt.color
-            : (statusColorMap[status] ?? "bg-gray-500");
+        const assignedSt =
+            variant === "driver" ? assignedTripStatusListBadge(trip.trip_status) : null;
         const tripType = trip.trip_type ?? "—";
         const driverName = trip.driver ? `${trip.driver.name} ${trip.driver.last_name ?? ""}`.trim() : "—";
         const totalPrice = trip.total_price ? `${Number(trip.total_price).toLocaleString("ar-SA")} ر.س` : "—";
@@ -289,7 +285,7 @@ const TripsLog = () => {
         const tripDate = trip.trip_date ? new Date(trip.trip_date).toLocaleDateString("ar-SA") : "—";
         const salesNames = trip.sales?.map((s) => s.name).join("، ") ?? "—";
         const region = trip.region ?? "—";
-        const customerPhone = trip.customer_phone ?? trip.main_passenger?.phone ?? "—";
+        const customerPhone = resolveTripCustomerPhone(trip);
         const available = variant === "offered" ? isTripAvailable(trip) : false;
         const mapPoints = extractTripMapPoints(trip);
         const fromMapLabel = formatMapCoords(mapPoints.from);
@@ -303,9 +299,11 @@ const TripsLog = () => {
                     <div className="flex flex-wrap justify-between items-center gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-base font-bold text-gray-800">{tripId}</span>
-                            <span className={`${statusColor} text-white text-xs px-2.5 py-0.5 rounded-full font-medium`}>
-                                {status}
+                            {variant === "driver" && assignedSt && (
+                            <span className={`${assignedSt.color} text-white text-xs px-2.5 py-0.5 rounded-full font-medium`}>
+                                {assignedSt.label}
                             </span>
+                            )}
                             <span className="bg-gray-100 text-gray-600 text-xs px-2.5 py-0.5 rounded-md">
                                 {tripType}
                             </span>
@@ -596,6 +594,38 @@ const TripsLog = () => {
 
             {!tripsLoading && !tripsError && (
                 <>
+                    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 px-5 py-3 mb-6 flex flex-wrap items-end gap-3">
+                        <div className="flex flex-col gap-1.5 min-w-[160px] max-w-xs flex-1 sm:flex-none">
+                            <label className="text-xs text-gray-500 font-semibold">حالة الرحلة</label>
+                            <div className="relative">
+                                <select
+                                    value={statusFilter}
+                                    onChange={(e) => setStatusFilter(e.target.value)}
+                                    className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700"
+                                >
+                                    <option value="">الكل</option>
+                                    {TRIP_STATUS_OPTIONS.map((o) => (
+                                        <option key={o.value} value={o.value}>{o.label}</option>
+                                    ))}
+                                </select>
+                                <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+                                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                    </svg>
+                                </div>
+                            </div>
+                        </div>
+                        {statusFilter && (
+                            <button
+                                type="button"
+                                onClick={() => setStatusFilter("")}
+                                className="text-xs text-gray-500 hover:text-red-600 font-semibold pb-2"
+                            >
+                                إزالة التصفية
+                            </button>
+                        )}
+                    </div>
+
                     <TripTypeTabs
                         active={activeList}
                         onChange={setActiveList}
@@ -610,7 +640,11 @@ const TripsLog = () => {
                             {activeList === "driver" && (
                                 filteredTrips.length === 0 ? (
                                     <p className="text-center text-gray-400 text-sm py-10 bg-white rounded-xl border border-gray-100">
-                                        {trips.length === 0 ? "لا توجد رحلات مسندة لسائق" : "لا توجد نتائج تطابق البحث"}
+                                        {trips.length === 0
+                                            ? "لا توجد رحلات مسندة لسائق"
+                                            : statusFilter
+                                                ? "لا توجد رحلات بهذه الحالة"
+                                                : "لا توجد نتائج تطابق البحث"}
                                     </p>
                                 ) : (
                                     filteredTrips.map((trip, index) => renderTripCard(trip, index, { variant: "driver" }))
@@ -620,7 +654,11 @@ const TripsLog = () => {
                             {activeList === "offered" && (
                                 filteredOfferedTrips.length === 0 ? (
                                     <p className="text-center text-gray-400 text-sm py-10 bg-white rounded-xl border border-gray-100">
-                                        {offeredTrips.length === 0 ? "لا توجد رحلات معروضة" : "لا توجد نتائج تطابق البحث"}
+                                        {offeredTrips.length === 0
+                                            ? "لا توجد رحلات معروضة"
+                                            : statusFilter
+                                                ? "لا توجد رحلات بهذه الحالة"
+                                                : "لا توجد نتائج تطابق البحث"}
                                     </p>
                                 ) : (
                                     filteredOfferedTrips.map((trip, index) => renderTripCard(trip, index, { variant: "offered" }))

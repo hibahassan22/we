@@ -2,24 +2,26 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { Upload } from "lucide-react";
 import { useToast } from "../lib/toast";
 import AppModal, { ModalField, modalInputClass } from "./ui/AppModal";
-import { fetchTripDetailsById } from "../services/tripService.js";
+import { fetchTripDetailsById, assignDriverV2, isAssignPendingApprovalResponse } from "../services/tripService.js";
+import { getCurrentSale } from "../services/authService.js";
+import { salesIdsOnTrip } from "../services/accountsService.js";
 import { fetchAllDrivers } from "../services/driverSaleChatService.js";
 import { fetchBanks, applyBankSelection, getActiveBanks } from "../services/bankService.js";
 import BankReadOnlyFields from "./ui/BankReadOnlyFields.jsx";
-import { fetchSalesList } from "../services/salesService.js";
+import { fetchSalesList, resolveSalesRecordId } from "../services/salesService.js";
 import DriverFormModal from "./drivers/DriverFormModal.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
 import { getDriverBankAccount } from "../lib/driverUtils.js";
-import { getDriverBankingData, saveDriverBankingData } from "../lib/driverBanking.js";
-import { sendDriverNotification } from "../lib/driverStatuses.js";
+import { getDriverBankingData, saveDriverBankingData, bankingStatusFromBalance, isWalletBalanceDebtor, parseWalletBalance } from "../lib/driverBanking.js";
 import {
-  fetchApprovedBrokerWithdrawals,
-  filterApprovedBrokerRecipients,
+  fetchUnpaidApprovedPaymentRequests,
+  listApprovedBrokerRecipients,
+  listApprovedRefundRecipients,
 } from "../services/brokerService.js";
+import { loadPlatformAccountsWithMembers } from "../services/platformAccountsService.js";
 import { enrichUserWithAccount, groupUsersByAccount } from "../services/accountRegistryService.js";
 
-const API_BASE = "https://drivo1.elmoroj.com/api";
 const readOnlyInputClass = `${modalInputClass} bg-gray-50 text-gray-600 cursor-not-allowed`;
 
 const EMPTY_FORM = {
@@ -34,6 +36,7 @@ const EMPTY_FORM = {
   transfer_method: "",
   sender_driver_id: "",
   recipient_driver_id: "",
+  trip_edit_request_id: "",
   recipient_mode: "",
   cash_recipient_name: "",
   custom_sender_name: "",
@@ -42,7 +45,6 @@ const EMPTY_FORM = {
   bank_id: "",
   bank_name: "",
   commission_transfer_date: "",
-  transferred_amount: "",
   next_payment_date: "",
   next_payment_amount: "",
   is_settlement: false,
@@ -55,6 +57,23 @@ function calcCommission15(priceVal) {
   const n = Number(priceVal);
   if (!Number.isFinite(n) || n < 0) return "";
   return String(Math.round(n * 0.15 * 100) / 100);
+}
+
+function buildAssignmentSalesIds(tripSalesIds, additionalSalesId, salesList) {
+  const ids = new Set();
+  (tripSalesIds ?? []).forEach((raw) => {
+    const pk = resolveSalesRecordId(salesList, raw);
+    if (pk) ids.add(pk);
+    else if (/^\d+$/.test(String(raw))) ids.add(String(raw));
+  });
+  const current = getCurrentSale();
+  const currentPk =
+    resolveSalesRecordId(salesList, current?.id)
+    ?? resolveSalesRecordId(salesList, current?.email);
+  if (currentPk) ids.add(currentPk);
+  const extraPk = resolveSalesRecordId(salesList, additionalSalesId);
+  if (extraPk) ids.add(extraPk);
+  return [...ids];
 }
 
 function getDriverName(driver) {
@@ -95,7 +114,8 @@ function DriverSearchSelect({
     () => drivers.find((d) => String(d.id) === String(value)),
     [drivers, value]
   );
-  const selectedLabel = selected ? getDriverName(selected) : "";
+  const optionLabel = (driver) => driver?.name || getDriverName(driver);
+  const selectedLabel = selected ? optionLabel(selected) : "";
 
   useEffect(() => {
     if (selected) setQuery(selectedLabel);
@@ -156,7 +176,7 @@ function DriverSearchSelect({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       onChange(String(driver.id));
-                      setQuery(getDriverName(driver));
+                      setQuery(optionLabel(driver));
                       setOpen(false);
                     }}
                     className={`w-full px-3 py-2.5 text-sm text-right hover:bg-amber-50 transition-colors ${
@@ -164,7 +184,7 @@ function DriverSearchSelect({
                     }`}
                   >
                     <span className="flex items-center justify-between gap-2">
-                      <span>{getDriverName(driver)}</span>
+                      <span>{optionLabel(driver)}</span>
                       <span className={`shrink-0 rounded-lg px-2 py-0.5 text-[10px] font-bold ${
                         banking.isDebtor ? "bg-red-50 text-red-600" : "bg-green-50 text-green-600"
                       }`}>
@@ -565,13 +585,13 @@ export default function AssignTripModal({
   const canAddDriver = can(PERMISSIONS.DRIVERS_CREATE);
 
   const [loading, setLoading] = useState(false);
-  const [requestLoading, setRequestLoading] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [drivers, setDrivers] = useState([]);
   const [driversLoading, setDriversLoading] = useState(false);
   const [banks, setBanks] = useState([]);
   const [banksLoading, setBanksLoading] = useState(false);
   const [salesList, setSalesList] = useState([]);
+  const [platformAccountsGrouped, setPlatformAccountsGrouped] = useState([]);
   const [salesLoading, setSalesLoading] = useState(false);
   const [showOtherSales, setShowOtherSales] = useState(false);
   const [selectedAccountKey, setSelectedAccountKey] = useState("");
@@ -580,12 +600,15 @@ export default function AssignTripModal({
   const [useOtherSender, setUseOtherSender] = useState(false);
   const [showAddDriver, setShowAddDriver] = useState(false);
   const [brokerWithdrawRows, setBrokerWithdrawRows] = useState([]);
+  const [refundEditRows, setRefundEditRows] = useState([]);
+  const [tripSalesIds, setTripSalesIds] = useState([]);
   const pendingDriverSelectRef = useRef(null);
 
   const fromDriverPage = Boolean(fixedDriverId);
   const fromTripPage = Boolean(fixedTripId);
 
   const isOurAccount = form.recipient_type === "حسابنا";
+  const isBalanceRecipient = form.recipient_type === "رصيد";
   const isOtherRecipient = form.recipient_type === "غير";
   const isBankTransfer = isOurAccount && form.transfer_method === "تحويل بنكي";
   const isCash = isOurAccount && form.transfer_method === "كاش";
@@ -608,6 +631,7 @@ export default function AssignTripModal({
     setUseOtherSender(false);
     setShowOtherSales(false);
     setSelectedAccountKey("");
+    setTripSalesIds([]);
     setForm({
       ...EMPTY_FORM,
       trip_id: fixedTripId ? String(fixedTripId) : "",
@@ -630,22 +654,41 @@ export default function AssignTripModal({
 
     setSalesLoading(true);
     fetchSalesList()
-      .then(setSalesList)
-      .catch(() => setSalesList([]))
+      .then(async (list) => {
+        setSalesList(list);
+        try {
+          const grouped = await loadPlatformAccountsWithMembers(list);
+          setPlatformAccountsGrouped(Array.isArray(grouped) ? grouped : []);
+        } catch {
+          setPlatformAccountsGrouped([]);
+        }
+      })
+      .catch(() => {
+        setSalesList([]);
+        setPlatformAccountsGrouped([]);
+      })
       .finally(() => setSalesLoading(false));
 
-    fetchApprovedBrokerWithdrawals(ctrl.signal)
-      .then(setBrokerWithdrawRows)
-      .catch(() => setBrokerWithdrawRows([]));
+    fetchUnpaidApprovedPaymentRequests(ctrl.signal)
+      .then(({ brokerWithdrawals, refunds }) => {
+        setBrokerWithdrawRows(brokerWithdrawals);
+        setRefundEditRows(refunds);
+      })
+      .catch(() => {
+        setBrokerWithdrawRows([]);
+        setRefundEditRows([]);
+      });
 
     const tripIdToLoad = fixedTripId;
     if (tripIdToLoad) {
       fetchTripDetailsById(tripIdToLoad)
         .then(({ trip }) => {
+          setTripSalesIds(salesIdsOnTrip(trip));
           const price = trip?.total_price ?? trip?.price ?? tripTotalPrice ?? "";
           applyPriceAndCommission(price);
         })
         .catch(() => {
+          setTripSalesIds([]);
           if (tripTotalPrice != null && tripTotalPrice !== "") {
             applyPriceAndCommission(tripTotalPrice);
           }
@@ -666,10 +709,19 @@ export default function AssignTripModal({
 
   const recipientSearchList = useMemo(() => {
     if (form.recipient_mode === "بعمولة") {
-      return filterApprovedBrokerRecipients(brokerWithdrawRows, assignTripIdForBroker);
+      return listApprovedBrokerRecipients(brokerWithdrawRows);
+    }
+    if (form.recipient_mode === "استرداد") {
+      return listApprovedRefundRecipients(refundEditRows);
     }
     return drivers;
-  }, [form.recipient_mode, brokerWithdrawRows, assignTripIdForBroker, drivers]);
+  }, [form.recipient_mode, brokerWithdrawRows, refundEditRows, assignTripIdForBroker, drivers]);
+
+  const selectedOtherRecipient = useMemo(
+    () =>
+      recipientSearchList.find((d) => String(d.id) === String(form.recipient_driver_id)),
+    [recipientSearchList, form.recipient_driver_id],
+  );
 
   useEffect(() => {
     if (!selectedAssignDriver) return;
@@ -677,7 +729,7 @@ export default function AssignTripModal({
     setForm((current) => ({
       ...current,
       driver_balance: String(banking.balance),
-      driver_banking_status: banking.bankingStatus,
+      driver_banking_status: bankingStatusFromBalance(banking.balance),
     }));
   }, [selectedAssignDriver]);
 
@@ -699,9 +751,10 @@ export default function AssignTripModal({
 
   // الأكونتات المجمّعة من قائمة الموظفين
   const groupedAccounts = useMemo(() => {
+    if (platformAccountsGrouped.length) return platformAccountsGrouped;
     const enriched = salesList.map((s) => enrichUserWithAccount(s));
     return groupUsersByAccount(enriched);
-  }, [salesList]);
+  }, [salesList, platformAccountsGrouped]);
 
   // الموظفين داخل الأكونت المختار
   const membersInSelectedAccount = useMemo(() => {
@@ -725,7 +778,7 @@ export default function AssignTripModal({
   // المرسل الافتراضي = السائق المُسنَد
   useEffect(() => {
     if (!isOpen || useOtherSender) return;
-    if (!(isBankTransfer || isPaymentGateway || isOtherRecipient)) return;
+    if (!(isBankTransfer || isPaymentGateway || isOtherRecipient || isBalanceRecipient)) return;
     const id = form.driver_id || (fixedDriverId ? String(fixedDriverId) : "");
     if (!id) return;
     const driver =
@@ -743,6 +796,7 @@ export default function AssignTripModal({
     isBankTransfer,
     isPaymentGateway,
     isOtherRecipient,
+    isBalanceRecipient,
     form.driver_id,
     fixedDriverId,
     drivers,
@@ -786,34 +840,26 @@ export default function AssignTripModal({
       ...current,
       driver_id: driverId,
       driver_balance: banking ? String(banking.balance) : "",
-      driver_banking_status: banking?.bankingStatus ?? "",
+      driver_banking_status: bankingStatusFromBalance(banking?.balance ?? 0),
     }));
   };
 
   const handleAssignedBalanceChange = (value) => {
-    const balance = Math.max(0, Number(value) || 0);
+    const balance = Number(value);
+    const n = Number.isFinite(balance) ? balance : 0;
     setForm((current) => ({
       ...current,
       driver_balance: value,
-      driver_banking_status: balance > 0 ? "غير مؤهل" : "مؤهل",
+      driver_banking_status: bankingStatusFromBalance(n),
     }));
   };
 
-  const handleSendBalanceRequest = async () => {
-    if (!resolvedDriverId || requestLoading) return;
-    setRequestLoading(true);
-    try {
-      await sendDriverNotification(
-        resolvedDriverId,
-        "طلب سداد الرصيد",
-        `يرجى سداد الرصيد المستحق بقيمة ${Number(form.driver_balance || 0).toLocaleString("ar-SA")} ر.س`,
-      );
-      toast.success("تم إرسال الطلب للسائق");
-    } catch (err) {
-      toast.error(err.message || "فشل إرسال الطلب");
-    } finally {
-      setRequestLoading(false);
+  const handleRequestApprovalAssign = () => {
+    if (!resolvedDriverId) {
+      toast.error("اختر السائق أولاً");
+      return;
     }
+    setShowConfirm(true);
   };
 
   const handleCommissionChange = (val) => {
@@ -829,6 +875,7 @@ export default function AssignTripModal({
       transfer_method: "",
       sender_driver_id: "",
       recipient_driver_id: "",
+      trip_edit_request_id: "",
       recipient_mode: "",
       cash_recipient_name: "",
       custom_sender_name: "",
@@ -849,6 +896,7 @@ export default function AssignTripModal({
       transfer_method: method,
       sender_driver_id: method === "تحويل بنكي" || method === "بوابة دفع" ? tripDriverId : "",
       recipient_driver_id: "",
+      trip_edit_request_id: "",
       recipient_mode: "",
       cash_recipient_name: "",
       custom_sender_name: "",
@@ -917,48 +965,120 @@ export default function AssignTripModal({
       toast.error("يرجى اختيار السائق");
       return;
     }
+    if (!form.recipient_type) {
+      toast.error("اختر نوع المستلم");
+      return;
+    }
+    if (isOurAccount && !form.transfer_method) {
+      toast.error("اختر طريقة الدفع");
+      return;
+    }
+    if (isBankTransfer && !form.commission_transfer_date) {
+      toast.error("اختر تاريخ التحويل");
+      return;
+    }
+    if (isCash && !form.cash_recipient_name.trim()) {
+      toast.error("أدخل اسم المستلم");
+      return;
+    }
+    if (isOtherRecipient) {
+      if (!form.recipient_mode) {
+        toast.error("اختر استرداد أو عمولة وسيط");
+        return;
+      }
+      const requestId = form.trip_edit_request_id || form.recipient_driver_id;
+      if (!requestId) {
+        toast.error(
+          form.recipient_mode === "بعمولة"
+            ? "اختر وسيطاً (الاسم والمبلغ)"
+            : "اختر طلب استرداد (الاسم والمبلغ)",
+        );
+        return;
+      }
+    }
+    const senderName = resolveSenderName();
+    if ((isBalanceRecipient || isOtherRecipient || isBankTransfer || isPaymentGateway || isCash) && !senderName?.trim()) {
+      toast.error("أدخل اسم المرسل");
+      return;
+    }
+
+    const receiverName =
+      form.cash_recipient_name?.trim()
+      || selectedOtherRecipient?.name
+      || (selectedOtherRecipient ? getDriverName(selectedOtherRecipient) : "")
+      || undefined;
+
+    const additionalRaw = showOtherSales && form.sales_id ? String(form.sales_id) : "";
+    const additionalPk = additionalRaw ? resolveSalesRecordId(salesList, additionalRaw) : null;
+    if (showOtherSales && additionalRaw && !additionalPk) {
+      toast.error("معرّف الموظف غير صالح — اختر موظفاً من قائمة المبيعات");
+      return;
+    }
+
+    const currentSale = getCurrentSale();
+    const currentSalesPk =
+      resolveSalesRecordId(salesList, currentSale?.id)
+      ?? resolveSalesRecordId(salesList, currentSale?.email);
+
+    const sales_ids = buildAssignmentSalesIds(tripSalesIds, additionalPk, salesList);
+
+    const driverIsDebtor = isWalletBalanceDebtor(form.driver_balance);
+    const bankingStatus = bankingStatusFromBalance(form.driver_balance);
+    const walletParsed = parseWalletBalance(form.driver_balance);
+    const platformAccountId =
+      showOtherSales && String(selectedAccountKey ?? "").startsWith("api-")
+        ? String(selectedAccountKey).slice(4)
+        : groupedAccounts.find((a) => a.accountKey === selectedAccountKey)?.apiAccountId;
 
     setLoading(true);
     try {
-      const fd = new FormData();
-      fd.append("driver_id", resolvedDriverId);
-      if (form.our_commission) fd.append("our_commission", form.our_commission);
-      if (form.total_price) fd.append("total_price", form.total_price);
-      if (form.paid_amount) fd.append("paid_amount", form.paid_amount);
-      if (form.recipient_type) fd.append("recipient_type", form.recipient_type);
-      if (form.transfer_method) fd.append("transfer_method", form.transfer_method);
-      if (form.sender_driver_id) fd.append("sender_driver_id", form.sender_driver_id);
-      if (form.recipient_driver_id) fd.append("recipient_driver_id", form.recipient_driver_id);
-      if (form.recipient_mode) fd.append("recipient_mode", form.recipient_mode);
-      if (form.cash_recipient_name) fd.append("recipient_name", form.cash_recipient_name);
-      if (form.bank_name) fd.append("bank_name", form.bank_name);
-      if (form.bank_id) fd.append("bank_id", form.bank_id);
-      if (form.account_number) fd.append("from_account", form.account_number);
-      if (form.recipient_account) fd.append("to_account", form.recipient_account);
-      if (form.commission_transfer_date) fd.append("payment_date", form.commission_transfer_date);
-      const senderName = resolveSenderName();
-      if (senderName) fd.append("sender_name", senderName);
-      if (form.transferred_amount) fd.append("transferred_amount", form.transferred_amount);
-      if (form.next_payment_date) fd.append("next_payment_date", form.next_payment_date);
-      if (form.next_payment_amount) fd.append("next_payment_amount", form.next_payment_amount);
-      if (form.is_settlement) fd.append("settlement", "1");
-      if (form.notes) fd.append("notes", form.notes);
-      if (form.transfer_image) fd.append("transfer_image", form.transfer_image);
-      if (form.sales_id) fd.append("sales_id", form.sales_id);
-
-      const res = await fetch(`${API_BASE}/trips/${resolvedTripId}/assign-driver`, {
-        method: "POST",
-        body: fd,
+      const json = await assignDriverV2(resolvedTripId, {
+        driver_id: resolvedDriverId,
+        total_price: form.total_price,
+        our_commission: form.our_commission,
+        paid_amount: form.paid_amount,
+        recipient_type: form.recipient_type,
+        transfer_method: form.transfer_method,
+        commission_transfer_date: form.commission_transfer_date,
+        sender_name: senderName,
+        custom_sender_name: form.custom_sender_name,
+        account_number: form.account_number,
+        recipient_account: form.recipient_account,
+        bank_id: form.bank_id,
+        cash_recipient_name: form.cash_recipient_name,
+        receiver_name: receiverName,
+        recipient_mode: form.recipient_mode,
+        trip_edit_request_id: form.trip_edit_request_id || form.recipient_driver_id,
+        transfer_image: form.transfer_image,
+        next_payment_date: form.next_payment_date,
+        next_payment_amount: form.next_payment_amount,
+        is_settlement: form.is_settlement,
+        notes: form.notes,
+        sales_id: currentSalesPk || undefined,
+        sales_ids,
+        assigned_to:
+          additionalPk && additionalPk !== currentSalesPk ? additionalPk : undefined,
+        account_id: platformAccountId != null && platformAccountId !== ""
+          ? platformAccountId
+          : undefined,
+        wallet_balance: Number.isFinite(walletParsed) ? walletParsed : form.driver_balance,
+        banking_status: bankingStatus,
+        driver_banking_status: bankingStatus,
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json?.error || json?.message || `خطأ ${res.status}`);
 
       saveDriverBankingData(resolvedDriverId, {
         balance: form.driver_balance,
-        bankingStatus: form.driver_banking_status,
+        bankingStatus,
       });
-      toast.success(json.message || "تم إسناد الرحلة بنجاح");
+
+      const pendingApproval = isAssignPendingApprovalResponse(json, { driverIsDebtor });
+      toast.success(
+        pendingApproval
+          ? (json.message || "تم إرسال طلب إسناد السائق للموافقة")
+          : (json.message || "تم إسناد الرحلة بنجاح"),
+      );
       window.dispatchEvent(new CustomEvent("trips-list-refresh"));
+      window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
 
       const selectedDriver = fromDriverPage
         ? { id: fixedDriverId, name: driverName }
@@ -989,33 +1109,39 @@ export default function AssignTripModal({
 
   const renderAssignedDriverBalance = () => {
     if (!resolvedDriverId) return null;
-    const isDebtor = form.driver_banking_status === "غير مؤهل";
+    const isDebtor = isWalletBalanceDebtor(form.driver_balance);
     return (
       <ModalField label="رصيد السائق الحالي">
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            min="0"
-            value={form.driver_balance}
-            onChange={(e) => handleAssignedBalanceChange(e.target.value)}
-            className={`${inputCls} flex-1`}
-            placeholder="0"
-            disabled={loading}
-          />
-          <span className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${
-            isDebtor ? "bg-red-50 text-red-600" : "bg-green-50 text-green-600"
-          }`}>
-            {isDebtor ? "غير مؤهل" : "مؤهل"}
-          </span>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              value={form.driver_balance}
+              onChange={(e) => handleAssignedBalanceChange(e.target.value)}
+              className={`${inputCls} flex-1`}
+              placeholder="0"
+              disabled={loading}
+            />
+            <span className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${
+              isDebtor ? "bg-red-50 text-red-600" : "bg-green-50 text-green-600"
+            }`}>
+              {isDebtor ? "غير مؤهل" : "مؤهل"}
+            </span>
+          </div>
           {isDebtor && (
-            <button
-              type="button"
-              onClick={handleSendBalanceRequest}
-              disabled={loading || requestLoading}
-              className="shrink-0 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
-            >
-              {requestLoading ? "جاري الإرسال..." : "إرسال طلب"}
-            </button>
+            <>
+              <p className="text-[11px] text-red-600 text-right leading-relaxed">
+                السائق غير مؤهل — بعد إكمال بيانات الإسناد يُرسل طلب موافقة للإدارة (إسناد سائق).
+              </p>
+              <button
+                type="button"
+                onClick={handleRequestApprovalAssign}
+                disabled={loading}
+                className="w-full rounded-xl bg-red-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                إرسال طلب موافقة
+              </button>
+            </>
           )}
         </div>
       </ModalField>
@@ -1073,18 +1199,30 @@ export default function AssignTripModal({
   );
 
   if (showConfirm) {
+    const debtorConfirm = isWalletBalanceDebtor(form.driver_balance);
     return (
       <AppModal
         isOpen={isOpen}
         onClose={() => setShowConfirm(false)}
-        title="تأكيد الإسناد"
+        title={debtorConfirm ? "تأكيد طلب الموافقة" : "تأكيد الإسناد"}
         isSubmitting={loading}
         size="sm"
         zIndex={zIndex}
       >
         <p className="text-sm text-gray-700 text-center py-2 leading-relaxed">
-          هل تريد إسناد الرحلة #{resolvedTripId}
-          {assignDriverName ? ` إلى السائق ${assignDriverName}` : ""}؟
+          {debtorConfirm ? (
+            <>
+              السائق <span className="font-semibold text-red-600">غير مؤهل</span> (رصيد سالب).
+              <br />
+              سيتم إرسال طلب موافقة على إسناد الرحلة #{resolvedTripId}
+              {assignDriverName ? ` إلى ${assignDriverName}` : ""} للإدارة.
+            </>
+          ) : (
+            <>
+              هل تريد إسناد الرحلة #{resolvedTripId}
+              {assignDriverName ? ` إلى السائق ${assignDriverName}` : ""}؟
+            </>
+          )}
         </p>
         <div className="flex gap-3 pt-2">
           <button
@@ -1093,7 +1231,7 @@ export default function AssignTripModal({
             disabled={loading}
             className="flex-1 py-3 rounded-xl bg-[#4a4644] text-white text-sm font-semibold hover:bg-black transition-colors disabled:opacity-60"
           >
-            {loading ? "جاري الإسناد..." : "نعم، تأكيد"}
+            {loading ? "جاري الإرسال..." : debtorConfirm ? "نعم، إرسال الطلب" : "نعم، تأكيد"}
           </button>
           <button
             type="button"
@@ -1150,10 +1288,11 @@ export default function AssignTripModal({
                       if (!id) return;
                       fetchTripDetailsById(id)
                         .then(({ trip }) => {
+                          setTripSalesIds(salesIdsOnTrip(trip));
                           const price = trip?.total_price ?? trip?.price ?? "";
                           if (price !== "") applyPriceAndCommission(price, commissionManual);
                         })
-                        .catch(() => {});
+                        .catch(() => setTripSalesIds([]));
                     }}
                     className={inputCls}
                   />
@@ -1177,6 +1316,11 @@ export default function AssignTripModal({
             )}
 
             <ModalField label="مندوب خدمة العملاء">
+              {getCurrentSale()?.name && (
+                <p className="text-xs text-gray-600 text-right mb-2">
+                  مندوب الإسناد (أنت): <span className="font-semibold">{getCurrentSale().name}</span>
+                </p>
+              )}
               {!showOtherSales ? (
                 <button
                   type="button"
@@ -1219,9 +1363,21 @@ export default function AssignTripModal({
                       <SalesInAccountSelect
                         members={membersInSelectedAccount}
                         value={form.sales_id}
-                        onChange={(id) => set("sales_id", id)}
+                        onChange={(id) => {
+                          const pk = resolveSalesRecordId(salesList, id);
+                          if (!pk) {
+                            toast.error("لا يمكن استخدام هذا الموظف — اختر موظفاً من سجلات المبيعات");
+                            return;
+                          }
+                          set("sales_id", pk);
+                        }}
                         disabled={loading}
                       />
+                      {form.sales_id && (
+                        <p className="text-[11px] text-emerald-700 text-right mt-1">
+                          ستُسجَّل الرحلة مشتركة بينك وبين الموظف المختار في المبيعات.
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
@@ -1388,6 +1544,10 @@ export default function AssignTripModal({
               </div>
             )}
 
+            {isBalanceRecipient && (
+              <div className="space-y-3">{renderSenderField()}</div>
+            )}
+
             {isOtherRecipient && (
               <div className="space-y-3">
                 {renderSenderField("اسم المرسل")}
@@ -1405,6 +1565,7 @@ export default function AssignTripModal({
                             ...p,
                             recipient_mode: value,
                             recipient_driver_id: "",
+                            trip_edit_request_id: "",
                           }))
                         }
                         className={`flex-1 py-2.5 rounded-xl text-sm font-bold transition-colors ${
@@ -1421,20 +1582,37 @@ export default function AssignTripModal({
                     <>
                       <DriverSearchSelect
                         drivers={recipientSearchList}
-                        loading={form.recipient_mode === "بعمولة" ? false : driversLoading}
+                        loading={
+                          form.recipient_mode === "بعمولة" || form.recipient_mode === "استرداد"
+                            ? false
+                            : driversLoading
+                        }
                         disabled={loading}
                         canAddDriver={false}
                         value={form.recipient_driver_id}
-                        onChange={(id) => set("recipient_driver_id", id)}
+                        onChange={(id) =>
+                          setForm((p) => ({
+                            ...p,
+                            recipient_driver_id: id,
+                            trip_edit_request_id: id,
+                          }))
+                        }
                         placeholder={
                           form.recipient_mode === "بعمولة"
-                            ? "اختر وسيطاً بسحب معتمد لهذه الرحلة..."
-                            : `ابحث عن مستلم (${form.recipient_mode})...`
+                            ? "اختر وسيطاً (الاسم والمبلغ)..."
+                            : form.recipient_mode === "استرداد"
+                              ? "اختر طلب استرداد (الاسم والمبلغ)..."
+                              : `ابحث عن مستلم (${form.recipient_mode})...`
                         }
                       />
                       {form.recipient_mode === "بعمولة" && !recipientSearchList.length && (
                         <p className="text-xs text-amber-700 text-right mt-1">
-                          لا يوجد وسيط بسحب معتمد لهذه الرحلة بعد الموافقة في مركز الموافقات.
+                          لا يوجد وسيط بسحب معتمد وغير مدفوع بعد الموافقة في مركز الموافقات.
+                        </p>
+                      )}
+                      {form.recipient_mode === "استرداد" && !recipientSearchList.length && (
+                        <p className="text-xs text-amber-700 text-right mt-1">
+                          لا يوجد استرداد (سائق آخر) معتمد وغير مدفوع.
                         </p>
                       )}
                     </>
@@ -1444,19 +1622,6 @@ export default function AssignTripModal({
                 </ModalField>
               </div>
             )}
-
-            <ModalField label="المبلغ المحول">
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="ادخل المبلغ المحول"
-                value={form.transferred_amount}
-                onChange={(e) => set("transferred_amount", e.target.value)}
-                className={inputCls}
-                dir="ltr"
-              />
-            </ModalField>
 
             <div className="space-y-3">
               <div className="flex items-end gap-3">

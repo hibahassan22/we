@@ -3,7 +3,6 @@ import { useToast } from "../../lib/toast";
 import AppModal, { ModalField, modalInputClass } from "../ui/AppModal";
 import { REFUND_METHOD_API, REFUND_METHOD_OPTIONS } from "../../lib/refundMethods.js";
 import {
-  fetchApprovedRefundDrivers,
   handleTripRefund,
   processRefund,
 } from "../../services/refundService";
@@ -28,7 +27,6 @@ export default function RefundHandleModal({ isOpen, onClose, refund, onSuccess }
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
   const [method, setMethod] = useState(REFUND_METHOD_API.company_account);
-  const [approvedDrivers, setApprovedDrivers] = useState([]);
   const [submitting, setSubmitting] = useState(null);
 
   useEffect(() => {
@@ -38,18 +36,6 @@ export default function RefundHandleModal({ isOpen, onClose, refund, onSuccess }
       setMethod(REFUND_METHOD_API.company_account);
     }
   }, [isOpen, refund]);
-
-  useEffect(() => {
-    if (!isOpen || method !== REFUND_METHOD_API.another_driver) {
-      setApprovedDrivers([]);
-      return undefined;
-    }
-    const ctrl = new AbortController();
-    fetchApprovedRefundDrivers(ctrl.signal)
-      .then(setApprovedDrivers)
-      .catch(() => setApprovedDrivers([]));
-    return () => ctrl.abort();
-  }, [isOpen, method]);
 
   if (!refund) return null;
 
@@ -161,17 +147,6 @@ export default function RefundHandleModal({ isOpen, onClose, refund, onSuccess }
             ))}
           </select>
         </ModalField>
-
-        {method === REFUND_METHOD_API.another_driver && approvedDrivers.length > 0 && (
-          <div className="bg-gray-50 rounded-xl p-3 text-xs text-right space-y-1">
-            <p className="font-semibold text-gray-600">معتمدون سابقاً (سائق آخر)</p>
-            {approvedDrivers.map((r) => (
-              <p key={`${r.requestId}-${r.tripId}`} className="text-gray-700">
-                #{r.tripId} — {r.driverName} — {fmtMoney(r.refundAmount)} ر.س
-              </p>
-            ))}
-          </div>
-        )}
 
         <ModalField label="مبلغ الاسترداد (ر.س)" required>
           <input

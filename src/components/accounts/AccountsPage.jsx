@@ -7,9 +7,11 @@ import {
   fetchMonthlyReport,
   buildEmployeeFinance,
 } from "../../services/accountsService";
-import { fetchApprovedPayments, normalizeApprovedPayment } from "../../services/paymentRequestService.js";
-import { fetchAllRefunds, fetchApprovedRefundDrivers } from "../../services/refundService";
-import { refundMethodLabel } from "../../lib/refundMethods.js";
+import { fetchApprovedPayments, normalizeApprovedPayment, resolveDriverIdForTrip } from "../../services/paymentRequestService.js";
+import { fetchMergedApprovedRefunds } from "../../services/refundService";
+import { fetchAllDrivers } from "../../services/driverSaleChatService.js";
+import { fetchBanks } from "../../services/bankService.js";
+import { buildApprovalLookups } from "../../lib/approvalChangeDisplay.js";
 import RefundHandleModal from "../approvals/RefundHandleModal";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import { useToast } from "../../lib/toast.jsx";
@@ -21,6 +23,7 @@ import {
   syncAccountMetaFromSales,
 } from "../../services/accountRegistryService.js";
 import { salesRecordToUser } from "../../services/salesService.js";
+import { PaymentDetailLine } from "../../lib/paymentRequestDisplay.jsx";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -80,48 +83,84 @@ function TabBar({ active, onChange }) {
   );
 }
 
-function PaymentCard({ p }) {
+function PaymentCard({ p, onOpenDriver, onOpenTrip }) {
   const [showProof, setShowProof] = useState(false);
 
+  const detailRows = p.detailRows?.length
+    ? p.detailRows
+    : [];
+
   return (
-    <div className="bg-white border border-gray-100 rounded-2xl p-4">
+    <div className="bg-white border border-gray-100 rounded-2xl p-4" dir="rtl">
       <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-        <div className="flex-1 text-right space-y-2 min-w-0">
-          <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex-1 text-right space-y-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-start gap-2">
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-600">
               معتمدة
             </span>
             <span className="text-xs text-gray-400">#{p.id}</span>
-          </div>
-          <p className="text-sm font-bold text-gray-800">رحلة #{p.tripId} — السائق: {p.driverName}</p>
-          <div className="space-y-1 text-xs text-gray-600">
-            <p>
-              <span className="text-gray-400">المبلغ: </span>
-              <span className="font-semibold text-gray-800">{fmtMoney(p.amount)} ر.س</span>
-            </p>
-            <p>
-              <span className="text-gray-400">تاريخ الدفع: </span>
-              {p.paymentDate ? fmtDate(p.paymentDate) : "—"}
-            </p>
-            <p>
-              <span className="text-gray-400">طريقة التحويل: </span>
-              {p.transferMethod || "—"}
-            </p>
-            <p dir="ltr" className="text-right">
-              <span className="text-gray-400">من: </span>
-              {p.fromAccount || "—"}
-            </p>
-            <p dir="ltr" className="text-right">
-              <span className="text-gray-400">إلى: </span>
-              {p.toAccount || "—"}
-            </p>
-            {p.notes && (
-              <p>
-                <span className="text-gray-400">ملاحظات: </span>
-                {p.notes}
-              </p>
+            {p.createdAt && (
+              <span className="text-[10px] text-gray-400">أُنشئت {fmtDate(p.createdAt)}</span>
+            )}
+            {p.approvedAt && (
+              <span className="text-[10px] text-gray-400">وُوفقت {fmtDate(p.approvedAt)}</span>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center justify-start gap-x-2 gap-y-1 text-sm">
+            {p.tripId != null && p.tripId !== "" && (
+              <button
+                type="button"
+                onClick={() => onOpenTrip?.(p.tripId)}
+                className="font-bold text-[#9C6402] hover:underline"
+              >
+                رحلة #{p.tripId}
+              </button>
+            )}
+            <span className="text-gray-500">السائق:</span>
+            {p.driverId ? (
+              <button
+                type="button"
+                onClick={() => onOpenDriver?.(p.driverId)}
+                className="font-bold text-[#9C6402] hover:underline"
+              >
+                {p.driverName}
+              </button>
+            ) : (
+              <span className="font-bold text-gray-800">{p.driverName}</span>
+            )}
+          </div>
+
+          <p className="text-base font-extrabold text-gray-900 text-right">
+            المبلغ: {fmtMoney(p.amount)} <span className="text-xs font-normal text-gray-400">ر.س</span>
+          </p>
+
+          {detailRows.length > 0 ? (
+            <div className="bg-[#faf9f6] border border-gray-100 rounded-xl p-3.5 space-y-1">
+              <PaymentDetailLine
+                label="المبلغ المدفوع"
+                value={`${fmtMoney(p.amount)} ر.س`}
+                highlight
+              />
+              {detailRows.map((row) => (
+                <PaymentDetailLine key={`${p.id}-${row.label}`} label={row.label} value={row.value} />
+              ))}
+            </div>
+          ) : (
+            <div className="bg-[#faf9f6] border border-gray-100 rounded-xl p-3.5 space-y-1 text-right">
+              <PaymentDetailLine label="المبلغ المدفوع" value={`${fmtMoney(p.amount)} ر.س`} highlight />
+              <PaymentDetailLine label="تاريخ الدفع" value={p.paymentDate ? fmtDate(p.paymentDate) : null} />
+              <PaymentDetailLine
+                label="طريقة التحويل"
+                value={p.transferMethodLabel || p.transferMethod || null}
+              />
+              <PaymentDetailLine label="من حساب" value={p.fromAccount} />
+              <PaymentDetailLine label="إلى حساب" value={p.toAccount} />
+              <PaymentDetailLine label="البنك" value={p.bankName} />
+              <PaymentDetailLine label="من قام بتسجيل الدفعة" value={p.createdByName} />
+              <PaymentDetailLine label="من وافق على الدفعة" value={p.approvedByName} />
+            </div>
+          )}
         </div>
 
         {p.transferImage && (
@@ -145,7 +184,7 @@ function PaymentCard({ p }) {
                   <img
                     src={p.transferImage}
                     alt="إثبات التحويل"
-                    className="max-h-32 max-w-[160px] rounded-lg border border-gray-200 object-contain"
+                    className="max-h-40 max-w-[200px] rounded-lg border border-gray-200 object-contain"
                   />
                 </a>
                 <button
@@ -164,7 +203,7 @@ function PaymentCard({ p }) {
   );
 }
 
-function PaymentsTab({ payments, loading }) {
+function PaymentsTab({ payments, loading, onOpenDriver, onOpenTrip }) {
   if (loading) return <LoadingBlock />;
   if (!payments.length) {
     return <EmptyBlock text="لا توجد دفعات معتمدة حالياً" />;
@@ -173,7 +212,12 @@ function PaymentsTab({ payments, loading }) {
   return (
     <div className="space-y-3">
       {payments.map((p) => (
-        <PaymentCard key={p.id} p={p} />
+        <PaymentCard
+          key={p.id}
+          p={p}
+          onOpenDriver={onOpenDriver}
+          onOpenTrip={onOpenTrip}
+        />
       ))}
     </div>
   );
@@ -274,34 +318,11 @@ function AccountsTab({ accounts, loading }) {
 
 function RefundsTab({ refunds, loading, onRefresh }) {
   const [modal, setModal] = useState(null);
-  const [approved, setApproved] = useState([]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    fetchApprovedRefundDrivers(ctrl.signal)
-      .then(setApproved)
-      .catch(() => setApproved([]));
-    return () => ctrl.abort();
-  }, [refunds.length]);
 
   if (loading) return <LoadingBlock />;
 
   return (
     <>
-      {approved.length > 0 && (
-        <div className="mb-6 space-y-2">
-          <h3 className="text-sm font-bold text-[#c9a84c] text-right">استردادات معتمدة (سائق آخر)</h3>
-          {approved.map((r) => (
-            <div key={`${r.requestId}-${r.tripId}`} className="bg-emerald-50/60 border border-emerald-100 rounded-2xl p-4 text-right">
-              <p className="text-sm font-bold text-gray-800">رحلة #{r.tripId}</p>
-              <p className="text-xs text-gray-600 mt-1">
-                {r.driverName} — {fmtMoney(r.refundAmount)} ر.س — {refundMethodLabel(r.refundMethod)}
-              </p>
-            </div>
-          ))}
-        </div>
-      )}
-
       {!refunds.length ? (
         <EmptyBlock text="لا توجد طلبات استرداد معلقة" />
       ) : (
@@ -309,19 +330,41 @@ function RefundsTab({ refunds, loading, onRefresh }) {
         {refunds.map((r) => {
           const status = String(r.status ?? "pending").toLowerCase();
           const pending = status === "pending" || status === "معلق" || status === "بانتظار";
+          const approved = status === "موافق" || status === "approved";
+          const tripLabel =
+            r.tripId != null || r.trip_id != null
+              ? `رحلة #${r.tripId ?? r.trip_id}`
+              : `استرداد رصيد — ${r.driverName ?? "سائق"}`;
           return (
-            <div key={r.id ?? r.tripId} className="bg-white border border-gray-100 rounded-2xl p-4 text-right space-y-2">
+            <div
+              key={r.id ?? r.request_id ?? `${r.tripId}-${r.driverId}`}
+              className="bg-white border border-gray-100 rounded-2xl p-4 text-right space-y-2"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${pending ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>
-                  {pending ? "معلق" : "تمت المعالجة"}
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                    pending
+                      ? "bg-amber-100 text-amber-700"
+                      : approved
+                        ? "bg-green-100 text-green-700"
+                        : "bg-gray-100 text-gray-600"
+                  }`}
+                >
+                  {pending ? "معلق" : approved ? "معتمد" : "تمت المعالجة"}
                 </span>
-                <p className="text-sm font-bold text-gray-800">رحلة #{r.tripId ?? r.trip_id}</p>
+                <p className="text-sm font-bold text-gray-800">{tripLabel}</p>
               </div>
+              {r.driverName && (
+                <p className="text-xs text-gray-600">
+                  السائق: {r.driverName}
+                  {r.request_id != null ? ` — طلب #${r.request_id}` : ""}
+                </p>
+              )}
               <p className="text-xs text-gray-500">{r.refund_reason ?? r.reason ?? "—"}</p>
               <p className="text-sm font-semibold text-gray-800">
                 {fmtMoney(r.proposed_refund_amount ?? r.proposedAmount)} ر.س
               </p>
-              {pending && (
+              {pending && r.tripId != null && (
                 <button
                   type="button"
                   onClick={() => setModal(r)}
@@ -484,16 +527,33 @@ export default function AccountsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [sum, report, refundsData, paymentsData] = await Promise.all([
+      const [sum, report, refundsData, paymentsData, driversList, banksList] = await Promise.all([
         fetchAccountsSummary(),
         fetchMonthlyReport().catch(() => null),
-        fetchAllRefunds().catch(() => []),
+        fetchMergedApprovedRefunds().catch(() => []),
         fetchApprovedPayments().catch(() => []),
+        fetchAllDrivers().catch(() => []),
+        fetchBanks().catch(() => []),
       ]);
+      const lookups = {
+        ...buildApprovalLookups({ drivers: driversList, banks: banksList }),
+        driverRecords: new Map((driversList ?? []).map((d) => [String(d.id), d])),
+      };
+
       setSummary(sum);
       setMonthlyReport(report);
       setRefunds(refundsData);
-      setApprovedPayments(paymentsData.map(normalizeApprovedPayment));
+      const normalizedPayments = await Promise.all(
+        (paymentsData ?? []).map(async (item) => {
+          let p = normalizeApprovedPayment(item, lookups);
+          if (!p.driverId && p.tripId) {
+            const did = await resolveDriverIdForTrip(p.tripId).catch(() => null);
+            if (did) p = { ...p, driverId: did };
+          }
+          return p;
+        }),
+      );
+      setApprovedPayments(normalizedPayments);
     } catch {
       setSummary(null);
       setMonthlyReport(null);
@@ -551,8 +611,18 @@ export default function AccountsPage() {
   }, [summary, financeById]);
 
   const filteredPayments = filterByGlobalSearch(payments, searchQuery, (p) => [
-    p.driverName, p.notes, String(p.amount), String(p.tripId),
-    p.fromAccount, p.toAccount, p.transferMethod,
+    p.driverName,
+    p.driverId,
+    p.notes,
+    String(p.amount),
+    String(p.tripId),
+    p.fromAccount,
+    p.toAccount,
+    p.transferMethod,
+    p.transferMethodLabel,
+    p.senderName,
+    p.receiverName,
+    ...(p.detailRows ?? []).map((r) => `${r.label} ${r.value}`),
   ]);
   const filteredAccounts = filterByGlobalSearch(accountsList, searchQuery, (a) => [
     a.accountName,
@@ -673,7 +743,14 @@ export default function AccountsPage() {
         onChange={(t) => navigate(t.route)}
       />
 
-      {activeTab === "payments" && <PaymentsTab payments={filteredPayments} loading={loading} />}
+      {activeTab === "payments" && (
+        <PaymentsTab
+          payments={filteredPayments}
+          loading={loading}
+          onOpenDriver={(id) => navigate(`/drivers/${id}`)}
+          onOpenTrip={(id) => navigate(`/trips/${id}`)}
+        />
+      )}
       {activeTab === "employees" && <AccountsTab accounts={filteredAccounts} loading={loading} />}
       {activeTab === "refunds" && <RefundsTab refunds={filteredRefunds} loading={loading} onRefresh={load} />}
       {activeTab === "expenses" && <ExpensesTab expenses={filteredExpenses} loading={loading} onRefresh={load} />}

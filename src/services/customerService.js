@@ -1,3 +1,5 @@
+import { tripStatusDisplayBadge } from "../lib/tripWithoutStatus.js";
+
 const API_BASE = "/api";
 
 export function formatGenderLabel(g) {
@@ -11,22 +13,6 @@ export function genderToApi(g) {
   if (g === "أنثى") return "female";
   return g;
 }
-
-const TRIP_STATUS_COLORS = {
-  completed: "bg-emerald-500",
-  pending: "bg-blue-500",
-  cancelled: "bg-red-500",
-  suspended: "bg-gray-400",
-  in_progress: "bg-blue-600",
-};
-
-const TRIP_STATUS_LABELS = {
-  completed: "مكتملة",
-  pending: "معلقة",
-  cancelled: "ملغية",
-  suspended: "موقوفة",
-  in_progress: "قيد التنفيذ",
-};
 
 function mapApiNote(note) {
   return {
@@ -118,17 +104,20 @@ export async function fetchCustomerDetails(customerId) {
     paused: Number(raw.pending_trips || 0),
   };
   customer.tripHistory = Array.isArray(raw.trips)
-    ? raw.trips.map((t) => ({
+    ? raw.trips.map((t) => {
+        const statusBadge = tripStatusDisplayBadge(t.trip_status ?? t.status);
+        return {
         id: `#${t.id}`,
         from: t.from ?? t.start_location ?? t.pickup ?? "—",
         to: t.to ?? t.end_location ?? t.dropoff ?? "—",
         date: t.trip_date || t.start_date || "",
-        status: TRIP_STATUS_LABELS[t.status] || t.status || "—",
-        statusColor: TRIP_STATUS_COLORS[t.status] || "bg-gray-400",
+        status: statusBadge.label,
+        statusColor: statusBadge.color,
         totalPrice: t.total_price,
         amountPaid: t.amount_paid,
         tripType: t.trip_type,
-      }))
+      };
+      })
     : [];
 
   return customer;

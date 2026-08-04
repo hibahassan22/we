@@ -1,26 +1,48 @@
 import { getIdToken, getSession } from "./authService.js";
+import {
+  WITHOUT_DRIVER_CHANGE_STATUS_OPTIONS,
+  withoutDriverStatusToArabic,
+  resolveWithoutDriverEditStatus,
+  isTerminatedTripStatusValue,
+  isCancelledTripStatusValue,
+} from "../lib/tripWithoutStatus.js";
 
 const API_BASE = "/api";
 
 export const TRIP_STATUS_OPTIONS = [
-  { value: "قيد التنفيذ", label: "قيد التنفيذ" },
-  { value: "تم", label: "تم" },
-  { value: "ملغية", label: "ملغية" },
-  { value: "كنسل", label: "كنسل" },
   { value: "معلقة", label: "معلقة" },
-  { value: "موقوفة", label: "موقوفة" },
+  { value: "نشط", label: "نشط" },
+  { value: "تمت", label: "تمت" },
+  { value: "ملغية", label: "ملغية" },
+  { value: "متكنسلة", label: "متكنسلة" },
 ];
 
+export const KNSL_STATUS_VALUES = new Set([
+  "terminated",
+  "متكنسلة",
+  "كنسل",
+  "knsl",
+]);
+
+export function isKnslStatusValue(value) {
+  return KNSL_STATUS_VALUES.has(value) || isTerminatedTripStatusValue(value);
+}
+
 const WITHOUT_DRIVER_STATUS_MAP = {
-  pending: "معلقة",
-  suspended: "معلقة",
-  completed: "تم",
-  offered: "معروضة",
+  on_hold: "معلقة",
+  pending: "نشط",
+  completed: "تمت",
   cancelled: "ملغية",
-  cancel: "كنسل",
-  knsl: "كنسل",
-  progress: "قيد التنفيذ",
-  in_progress: "قيد التنفيذ",
+  terminated: "متكنسلة",
+  offered: "نشط",
+  active: "نشط",
+  suspended: "معلقة",
+  knsl: "متكنسلة",
+  cancel: "ملغية",
+  progress: "نشط",
+  in_progress: "نشط",
+  تم: "تمت",
+  "قيد التنفيذ": "نشط",
 };
 
 function normalizeTripResponse(raw) {
@@ -36,8 +58,12 @@ export function normalizeWithoutDriverTrip(trip) {
   if (!trip) return trip;
   return {
     ...trip,
-    trip_status: trip.trip_status ?? WITHOUT_DRIVER_STATUS_MAP[trip.status] ?? trip.status,
-    customer_phone: trip.customer_phone ?? trip.main_passenger?.phone,
+    trip_status:
+      trip.trip_status
+      ?? WITHOUT_DRIVER_STATUS_MAP[trip.status]
+      ?? withoutDriverStatusToArabic(trip.status)
+      ?? trip.status,
+    customer_phone: resolveTripCustomerPhone(trip),
     region: trip.region ?? trip.city,
     _supportsAddPayment: true,
   };
@@ -91,8 +117,9 @@ export function extractTripPassengers(trip) {
   };
 
   const mainPassenger =
-    trip.main_passenger ??
-    trip["الراكب الاساسى"] ??
+    trip.main_passenger
+    ?? trip.mainPassenger
+    ?? trip["الراكب الاساسى"] ??
     trip["الراكب الأساسي"];
 
   if (mainPassenger) add(mainPassenger, true);
@@ -116,6 +143,130 @@ export function extractTripPassengers(trip) {
   }
 
   return list;
+}
+
+function pickPhone(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const v =
+    obj.phone
+    ?? obj.mobile
+    ?? obj.customer_phone
+    ?? obj.phone_number
+    ?? obj.customer?.phone
+    ?? obj.customer?.mobile;
+  if (v == null || String(v).trim() === "") return null;
+  return String(v).trim();
+}
+
+/** هاتف العميل / الراكب الأساسي — للقوائم والتفاصيل */
+export function resolveTripCustomerPhone(trip) {
+  if (!trip) return "—";
+
+  const direct = pickPhone({ phone: trip.customer_phone })
+    ?? pickPhone({ phone: trip.client_phone })
+    ?? pickPhone({ phone: trip.phone })
+    ?? pickPhone(trip.customer);
+  if (direct) return direct;
+
+  const main =
+    trip.main_passenger
+    ?? trip.mainPassenger
+    ?? trip["الراكب الاساسى"]
+    ?? trip["الراكب الأساسي"]
+    ?? trip["الراكب الاساسي"];
+  const fromMain = pickPhone(main);
+  if (fromMain) return fromMain;
+
+  const passengers = extractTripPassengers(trip);
+  const mainRow = passengers.find((p) => p.isMain) ?? passengers[0];
+  if (mainRow?.phone && mainRow.phone !== "—") return mainRow.phone;
+
+  return "—";
+}
+
+/** اسم ورقم العميل / الراكب الأساسي للرحلة */
+export function resolveTripCustomerContact(trip) {
+  if (!trip) return { name: "", phone: "", customerId: null };
+
+  const passengers = extractTripPassengers(trip);
+  const main = passengers.find((p) => p.isMain) || passengers[0];
+
+  const customerId =
+    main?.customerId
+    ?? trip.customer_id
+    ?? trip.customer?.id
+    ?? null;
+
+  let name = main?.name && main.name !== "—" ? String(main.name).trim() : "";
+  if (!name) {
+    name = String(
+      trip.customer_name
+      ?? trip.client_name
+      ?? trip.customer?.full_name
+      ?? trip.customer?.name
+      ?? "",
+    ).trim();
+  }
+
+  let phone = resolveTripCustomerPhone(trip);
+  if (phone === "—") phone = "";
+  if (!phone && main?.phone && main.phone !== "—") {
+    phone = String(main.phone).trim();
+  }
+
+  return {
+    name,
+    phone,
+    customerId: customerId != null && customerId !== "" ? String(customerId) : null,
+  };
+}
+
+/** عمولة الشركة على الرحلة (ما اتفق عليه للرحلة) */
+export function resolveTripCommissionAmount(trip) {
+  if (!trip) return null;
+  const raw =
+    trip.our_commission
+    ?? trip.commission
+    ?? trip.commission_amount
+    ?? trip.new_commission;
+  if (raw == null || raw === "") return null;
+  const n = Number(String(raw).replace(/,/g, "").trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+/** دمج رحلة معروضة + مسندة لاستكمال العميل والركاب */
+export function mergeTripRecordsForReport(withoutTrip, assignedTrip) {
+  const a = withoutTrip ?? null;
+  const b = assignedTrip ?? null;
+  if (!a) return b;
+  if (!b) return a;
+
+  const pickArray = (x, y) => (Array.isArray(x) && x.length ? x : y);
+
+  return {
+    ...b,
+    ...a,
+    customer: a.customer ?? b.customer,
+    customer_id: a.customer_id ?? b.customer_id,
+    customer_name: a.customer_name ?? b.customer_name,
+    customer_phone: a.customer_phone ?? b.customer_phone,
+    client_name: a.client_name ?? b.client_name,
+    client_phone: a.client_phone ?? b.client_phone,
+    our_commission: a.our_commission ?? b.our_commission,
+    commission: a.commission ?? b.commission,
+    commission_amount: a.commission_amount ?? b.commission_amount,
+    main_passenger: a.main_passenger ?? b.main_passenger,
+    mainPassenger: a.mainPassenger ?? b.mainPassenger,
+    "الراكب الاساسى": a["الراكب الاساسى"] ?? b["الراكب الاساسى"],
+    "الراكب الأساسي": a["الراكب الأساسي"] ?? b["الراكب الأساسي"],
+    trip_passengers: pickArray(a.trip_passengers, b.trip_passengers),
+    passengers: pickArray(a.passengers, b.passengers),
+    customers: pickArray(a.customers, b.customers),
+    payment_history: pickArray(a.payment_history, b.payment_history)
+      ?? pickArray(b.payment_history, a.payment_history),
+    payments: pickArray(a.payments, b.payments),
+    trip_payments: pickArray(a.trip_payments, b.trip_payments),
+  };
 }
 
 export function normalizeRegularTrip(trip) {
@@ -197,7 +348,7 @@ export async function fetchOfferedTripsList() {
     headers: { Accept: "application/json" },
   });
   if (!res.ok) throw new Error("فشل تحميل الرحلات المعروضة");
-  return sortTripsByRecent(parseTripListResponse(await res.json()));
+  return sortTripsByRecent(parseTripListResponse(await res.json()).map(normalizeWithoutDriverTrip));
 }
 
 export function formatPaymentError(raw, status) {
@@ -230,6 +381,10 @@ function buildTripPaymentFormData(payment) {
     كاش: "cash",
     "بوابة دفع": "payment_gateway",
   };
+  const PAYMENT_TYPE_MAP = {
+    بعمولة: "broker_commission",
+    استرداد: "refund",
+  };
 
   const fd = new FormData();
   const append = (key, val) => {
@@ -240,20 +395,28 @@ function buildTripPaymentFormData(payment) {
   const transferMethodAr = payment.transfer_method ?? "";
   const receiverType = payment.receiver_type ?? RECEIVER_TYPE_MAP[recipientType] ?? recipientType;
   const transferMethod = TRANSFER_METHOD_MAP[transferMethodAr] ?? transferMethodAr;
-
   const paymentDate = payment.payment_date ?? payment.commission_transfer_date;
+  const senderName = payment.sender_name ?? payment.custom_sender_name;
 
   append("paid_amount", payment.paid_amount ?? payment.amount_paid);
   append("receiver_type", receiverType);
-  append("payment_date", paymentDate);
-  append("sender_name", payment.sender_name ?? payment.custom_sender_name);
-
   append("next_payment_date", payment.next_payment_date);
   append("next_payment_amount", payment.next_payment_amount);
   fd.append("is_settlement", payment.is_settlement ? "1" : "0");
   append("notes", payment.notes ?? payment.payment_note);
 
-  if (receiverType === "company" && transferMethod) {
+  const finalize = () => {
+    const newCommission =
+      payment.new_commission ?? payment.our_commission ?? "";
+    fd.append("new_commission", String(newCommission));
+    fd.append("our_commission", String(newCommission));
+    append("total_price", payment.total_price);
+    return fd;
+  };
+
+  if (receiverType === "company") {
+    append("payment_date", paymentDate);
+    append("sender_name", senderName);
     append("transfer_method", transferMethod);
     if (transferMethod === "bank_transfer") {
       append("from_account", payment.from_account ?? payment.account_number);
@@ -264,24 +427,173 @@ function buildTripPaymentFormData(payment) {
         payment.receiver_account_number ?? payment.recipient_account ?? payment.to_account,
       );
     } else if (transferMethod === "cash") {
-      append("receiver_name", payment.receiver_name ?? payment.cash_recipient_name);
+      append(
+        "receiver_name",
+        payment.receiver_name ?? payment.cash_recipient_name ?? payment.recipient_name,
+      );
     }
     if (payment.transfer_image) fd.append("transfer_image", payment.transfer_image);
-  }
-
-  if (receiverType === "other") {
-    append("recipient_driver_id", payment.recipient_driver_id);
-    append("recipient_mode", payment.recipient_mode);
-    append("driver_id", payment.driver_id);
-    append("sender_driver_id", payment.sender_driver_id);
-    append("receiver_name", payment.receiver_name ?? payment.cash_recipient_name);
+    return finalize();
   }
 
   if (receiverType === "wallet") {
-    append("driver_id", payment.driver_id ?? payment.sender_driver_id);
+    append("sender_name", senderName);
+    append("from_account", payment.from_account ?? payment.account_number);
+    append("account_number", payment.account_number ?? payment.from_account);
+    append(
+      "driver_id",
+      payment.driver_id ?? payment.sender_driver_id ?? payment.assigned_driver_id,
+    );
+    const walletBalance =
+      payment.wallet_balance ?? payment.driver_balance;
+    if (walletBalance != null && walletBalance !== "") {
+      append("wallet_balance", walletBalance);
+    }
+    const bankingStatus =
+      payment.banking_status ?? payment.driver_banking_status;
+    if (bankingStatus != null && bankingStatus !== "") {
+      append("banking_status", bankingStatus);
+    }
+    return finalize();
+  }
+
+  if (receiverType === "other") {
+    const paymentType =
+      payment.payment_type ??
+      PAYMENT_TYPE_MAP[payment.recipient_mode] ??
+      payment.recipient_mode;
+    append("sender_name", senderName);
+    append("payment_type", paymentType);
+    append(
+      "trip_edit_request_id",
+      payment.trip_edit_request_id ?? payment.recipient_driver_id,
+    );
+    append("receiver_name", payment.receiver_name ?? payment.recipient_name);
+    if (payment.transfer_image) fd.append("transfer_image", payment.transfer_image);
+    return finalize();
+  }
+
+  return finalize();
+}
+
+/** POST /trips/{id}/assign-driver-v2 — إسناد سائق + دفعة (كل طرق المستلم) */
+export function buildAssignDriverV2FormData(assign) {
+  const senderName =
+    assign.sender_name ??
+    assign.custom_sender_name ??
+    (assign.sender_name === "" ? "" : undefined);
+
+  const paymentPayload = {
+    recipient_type: assign.recipient_type,
+    transfer_method: assign.transfer_method,
+    paid_amount: assign.paid_amount ?? assign.amount_paid,
+    amount_paid: assign.paid_amount ?? assign.amount_paid,
+    commission_transfer_date: assign.commission_transfer_date ?? assign.payment_date,
+    payment_date: assign.payment_date ?? assign.commission_transfer_date,
+    sender_name: senderName,
+    custom_sender_name: assign.custom_sender_name,
+    account_number: assign.account_number,
+    from_account: assign.from_account ?? assign.account_number,
+    to_account: assign.to_account ?? assign.recipient_account,
+    recipient_account: assign.recipient_account,
+    bank_id: assign.bank_id,
+    cash_recipient_name: assign.cash_recipient_name,
+    recipient_name: assign.recipient_name,
+    receiver_name: assign.receiver_name ?? assign.recipient_name,
+    recipient_mode: assign.recipient_mode,
+    payment_type: assign.payment_type,
+    trip_edit_request_id: assign.trip_edit_request_id ?? assign.recipient_driver_id,
+    transfer_image: assign.transfer_image,
+    next_payment_date: assign.next_payment_date,
+    next_payment_amount: assign.next_payment_amount,
+    is_settlement: Boolean(assign.is_settlement),
+    notes: assign.notes ?? assign.payment_note,
+    our_commission: assign.our_commission,
+  };
+
+  const fd = buildTripPaymentFormData(paymentPayload);
+  const append = (key, val) => {
+    if (val != null && val !== "") fd.append(key, String(val));
+  };
+
+  append("driver_id", assign.driver_id);
+  append("total_price", assign.total_price);
+  append("our_commission", assign.our_commission);
+  append("account_id", assign.account_id);
+
+  const walletBalance =
+    assign.wallet_balance ?? assign.driver_balance;
+  if (walletBalance != null && walletBalance !== "") {
+    append("wallet_balance", walletBalance);
+  }
+  const bankingStatus =
+    assign.banking_status ?? assign.driver_banking_status;
+  if (bankingStatus != null && bankingStatus !== "") {
+    append("banking_status", bankingStatus);
+  }
+
+  if (assign.assigned_to != null && assign.assigned_to !== "") {
+    append("assigned_to", assign.assigned_to);
+  }
+  if (assign.sales_id != null && assign.sales_id !== "") {
+    append("sales_id", assign.sales_id);
+  }
+  if (Array.isArray(assign.sales_ids)) {
+    assign.sales_ids.forEach((id) => {
+      const s = String(id ?? "").trim();
+      if (s) fd.append("sales_ids[]", s);
+    });
   }
 
   return fd;
+}
+
+/** استجابة إسناد تحتاج موافقة (طلب driver_assignment) */
+export function isAssignPendingApprovalResponse(json, { driverIsDebtor = false } = {}) {
+  if (!json || typeof json !== "object") return driverIsDebtor;
+  if (json.trip_edit_request_id != null || json.request_id != null) return true;
+  if (json.trip_edit_request || json.data?.trip_edit_request) return true;
+  const reqType = String(json.request_type ?? json.data?.request_type ?? "").toLowerCase();
+  if (reqType === "driver_assignment") return true;
+  const status = String(json.status ?? json.data?.status ?? "").toLowerCase();
+  if (status === "pending" || status === "معلق") return true;
+  const msg = String(json.message ?? "").toLowerCase();
+  if (
+    msg.includes("approval")
+    || msg.includes("موافقة")
+    || msg.includes("طلب")
+    || msg.includes("pending")
+  ) {
+    return true;
+  }
+  return driverIsDebtor;
+}
+
+export async function assignDriverV2(tripId, assign) {
+  const fd = buildAssignDriverV2FormData(assign);
+  const headers = await paymentRequestHeaders();
+  const id = encodeURIComponent(String(tripId).trim());
+
+  const res = await fetch(`${API_BASE}/trips/${id}/assign-driver-v2`, {
+    method: "POST",
+    headers,
+    body: fd,
+    credentials: "same-origin",
+  });
+
+  const rawText = await res.text();
+  let json = {};
+  try {
+    json = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    json = {};
+  }
+
+  if (!res.ok) {
+    const msg = formatPaymentApiError(json, res.status);
+    throw new Error(msg || rawText.slice(0, 280) || `فشل إسناد الرحلة (${res.status})`);
+  }
+  return json;
 }
 
 function formatPaymentApiError(json, status) {
@@ -362,14 +674,96 @@ export async function fetchTripDetailsById(id) {
   }
 }
 
+export function buildTerminatedWithoutDriverPayload({
+  collectedAmount,
+  newCommission,
+  action,
+  nextPaymentDate,
+  nextPaymentAmount,
+}) {
+  const payload = {
+    status: "terminated",
+    actual_collected_amount: collectedAmount,
+    new_commission: newCommission,
+  };
+  if (action === "next_payment" && nextPaymentDate) {
+    payload.next_payment_date = nextPaymentDate;
+    const amt = Number(nextPaymentAmount);
+    if (Number.isFinite(amt) && amt > 0) {
+      payload.next_payment_amount = amt;
+    }
+  }
+  return payload;
+}
+
+function appendTerminatedSettlementFields(fd, opts) {
+  const {
+    collectedAmount,
+    newCommission,
+    action,
+    nextPaymentDate,
+    nextPaymentAmount,
+    reason,
+  } = opts;
+  fd.append("actual_collected_amount", String(collectedAmount ?? ""));
+  fd.append("collected_amount", String(collectedAmount ?? ""));
+  fd.append("amount_collected", String(collectedAmount ?? ""));
+  fd.append("new_commission", String(newCommission ?? ""));
+  fd.append("our_commission", String(newCommission ?? ""));
+  if (action === "next_payment") {
+    if (nextPaymentDate) fd.append("next_payment_date", nextPaymentDate);
+    const amt = Number(nextPaymentAmount);
+    if (Number.isFinite(amt) && amt > 0) {
+      fd.append("next_payment_amount", String(amt));
+    }
+  }
+  if (reason?.trim()) fd.append("cancel_reason", reason.trim());
+}
+
+function appendKnslSettlementFields(fd, opts) {
+  const {
+    collectedAmount,
+    newCommission,
+    action,
+    nextPaymentDate,
+    nextPaymentAmount,
+    reason,
+  } = opts;
+  fd.append("collected_amount", String(collectedAmount ?? ""));
+  fd.append("amount_collected", String(collectedAmount ?? ""));
+  fd.append("new_commission", String(newCommission ?? ""));
+  fd.append("our_commission", String(newCommission ?? ""));
+  if (action === "next_payment") {
+    if (nextPaymentDate) fd.append("next_payment_date", nextPaymentDate);
+    const amt = Number(nextPaymentAmount);
+    if (Number.isFinite(amt) && amt > 0) {
+      fd.append("next_payment_amount", String(amt));
+    }
+  }
+  if (reason?.trim()) fd.append("cancel_reason", reason.trim());
+}
+
 /** نفس طريقة التعديل — PUT مع trip_status بالعربي */
-export async function updateTripStatus(trip, tripStatus, reason = "") {
+export async function updateTripStatus(trip, tripStatus, reason = "", knslExtra = null) {
   const fd = new FormData();
   fd.append("_method", "PUT");
   fd.append("trip_status", tripStatus);
 
-  if (reason?.trim()) {
+  if (isTerminatedTripStatusValue(tripStatus)) {
+    fd.append("status", "terminated");
+  } else if (isCancelledTripStatusValue(tripStatus)) {
+    fd.append("status", "cancelled");
+  }
+
+  if (reason?.trim() && !knslExtra) {
     fd.append("cancel_reason", reason.trim());
+  }
+  if (knslExtra) {
+    if (knslExtra.terminated) {
+      appendTerminatedSettlementFields(fd, { ...knslExtra, reason: knslExtra.reason ?? reason });
+    } else {
+      appendKnslSettlementFields(fd, { ...knslExtra, reason: knslExtra.reason ?? reason });
+    }
   }
 
   const res = await fetch(`${API_BASE}/trips/${trip.id}`, {
@@ -389,7 +783,76 @@ export async function updateTripStatus(trip, tripStatus, reason = "") {
     throw new Error(msg);
   }
 
+  if (isAssignPendingApprovalResponse(json)) {
+    return {
+      pendingApproval: true,
+      message: json?.message,
+      tripEditRequestId: json?.trip_edit_request_id ?? json?.request_id,
+      ...json,
+    };
+  }
+
   return fetchTripById(trip.id);
+}
+
+/** حالة متكنسلة مع حقول التسوية */
+export async function submitTripKnslStatus(trip, options) {
+  const {
+    isOfferedTrip,
+    collectedAmount,
+    newCommission,
+    action,
+    nextPaymentDate,
+    nextPaymentAmount,
+    reason,
+  } = options;
+
+  if (isOfferedTrip) {
+    const payload = buildTerminatedWithoutDriverPayload({
+      collectedAmount,
+      newCommission,
+      action,
+      nextPaymentDate,
+      nextPaymentAmount,
+    });
+    if (reason?.trim()) payload.cancel_reason = reason.trim();
+
+    const res = await fetch(`${API_BASE}/TripWithout/${trip.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const json = await parseJsonResponse(res);
+    if (!res.ok) {
+      const msg =
+        json?.message ||
+        json?.error ||
+        (typeof json?.errors === "object"
+          ? Object.values(json.errors).flat().join(" — ")
+          : null) ||
+        `خطأ ${res.status}`;
+      throw new Error(msg);
+    }
+    const updated = normalizeTripResponse(json);
+    let tripRow = updated?.id ? updated : null;
+    if (!tripRow) {
+      tripRow = await fetchTripWithoutDriverById(trip.id).catch(() => fetchTripById(trip.id));
+    }
+    return { ...json, trip: normalizeWithoutDriverTrip(tripRow), message: json?.message };
+  }
+
+  const tripStatus = "متكنسلة";
+  const updated = await updateTripStatus(trip, tripStatus, reason, {
+    collectedAmount,
+    newCommission,
+    action,
+    nextPaymentDate,
+    nextPaymentAmount,
+    walletRefundAmount,
+    reason,
+    terminated: true,
+  });
+  return { trip: updated?.trip ?? updated, message: "تم تسجيل حالة متكنسلة" };
 }
 
 function toDateInputValue(value) {
@@ -443,33 +906,35 @@ export function buildTripEditForm(trip) {
   };
 }
 
-const OFFERED_STATUS_OPTIONS = [
-  { value: "pending", label: "معلقة" },
-  { value: "offered", label: "معروضة" },
-  { value: "completed", label: "تم" },
-  { value: "cancelled", label: "ملغية" },
-  { value: "cancel", label: "كنسل" },
-];
+const OFFERED_STATUS_OPTIONS = WITHOUT_DRIVER_CHANGE_STATUS_OPTIONS;
 
 const TRIP_STATUS_TO_EDIT_STATUS = {
+  on_hold: "on_hold",
   pending: "pending",
-  offered: "offered",
   completed: "completed",
+  terminated: "terminated",
   cancelled: "cancelled",
-  cancel: "cancel",
-  معلقة: "pending",
-  معروضة: "offered",
-  "قيد التنفيذ": "offered",
+  offered: "pending",
+  active: "pending",
+  suspended: "on_hold",
+  in_progress: "pending",
+  progress: "pending",
+  knsl: "terminated",
+  cancel: "cancelled",
+  معلقة: "on_hold",
+  موقوفة: "on_hold",
+  نشط: "pending",
+  معروضة: "pending",
+  "قيد التنفيذ": "pending",
   تم: "completed",
+  تمت: "completed",
   ملغية: "cancelled",
-  كنسل: "cancel",
-  موقوفة: "pending",
+  كنسل: "terminated",
+  متكنسلة: "terminated",
 };
 
 function resolveTripEditStatus(trip) {
-  const raw = trip?.status ?? trip?.trip_status;
-  if (raw != null && TRIP_STATUS_TO_EDIT_STATUS[raw]) return TRIP_STATUS_TO_EDIT_STATUS[raw];
-  return "pending";
+  return resolveWithoutDriverEditStatus(trip);
 }
 
 export { OFFERED_STATUS_OPTIONS, resolveTripEditStatus };
@@ -597,6 +1062,14 @@ export async function updateOfferedTrip(tripId, form, original) {
   let trip = updated?.id ? updated : null;
   if (!trip) {
     trip = await fetchTripWithoutDriverById(tripId).catch(() => fetchTripById(tripId));
+  }
+  if (isAssignPendingApprovalResponse(json)) {
+    return {
+      pendingApproval: true,
+      message: json?.message,
+      trip,
+      ...json,
+    };
   }
   return { ...json, trip, message: json?.message };
 }

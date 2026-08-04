@@ -76,9 +76,57 @@ export function findSalesByEmail(salesList, email, excludeId = null) {
   );
 }
 
+/** يطابق id الجلسة أو uid أو البريد مع سجل /api/sales — للحقول assigned_to / sales_ids */
+export function resolveSalesRecordId(salesList, reference) {
+  if (reference == null || reference === "") return null;
+  const str = String(reference).trim();
+  const list = Array.isArray(salesList) ? salesList : [];
+  const match = list.find((s) => {
+    if (String(s.id) === str) return true;
+    if (String(s.uid ?? s.user_id ?? s.sales_id ?? "") === str) return true;
+    const email = String(s.email ?? "").toLowerCase();
+    if (email && str.includes("@") && email === str.toLowerCase()) return true;
+    return false;
+  });
+  if (match?.id != null && String(match.id) !== "") {
+    return String(match.id);
+  }
+  return /^\d+$/.test(str) ? str : null;
+}
+
+/** خريطة معرّف موظف (id / uid / …) → الاسم المعروض */
+export function buildSalesNameByKey(salesList) {
+  const map = new Map();
+  for (const sale of salesList ?? []) {
+    if (!sale || typeof sale !== "object") continue;
+    const name = String(sale.name ?? sale.full_name ?? sale.fullName ?? "").trim();
+    if (!name) continue;
+    for (const key of [sale.id, sale.uid, sale.user_id, sale.sales_id, sale.sale_id]) {
+      if (key != null && key !== "") map.set(String(key), name);
+    }
+    const email = String(sale.email ?? "").trim().toLowerCase();
+    if (email) map.set(email, name);
+  }
+  return map;
+}
+
+function hasArabicChars(value) {
+  return /[\u0600-\u06FF]/.test(String(value ?? ""));
+}
+
+/** يحوّل employee_name أو معرّف موظف إلى اسم — أو يُرجع فارغاً إن كان معرّفاً غير معروف */
+export function resolveSalesDisplayName(reference, salesByKey) {
+  const raw = String(reference ?? "").trim();
+  if (!raw) return "";
+  const fromMap = salesByKey?.get(raw);
+  if (fromMap) return fromMap;
+  if (hasArabicChars(raw)) return raw;
+  return "";
+}
+
 /** GET /api/sales — كل موظفي المبيعات / خدمة العملاء */
 export async function fetchSalesList() {
-  const res = await fetch(`${API_BASE}/sales`, { headers: { Accept: "application/json" } });
+  const res = await fetch(`${API_BASE}/sales`, { headers: await salesHeaders() });
   const data = await parseResponse(res);
   return Array.isArray(data) ? data : data?.data ?? data?.sales ?? [];
 }
@@ -88,7 +136,7 @@ export async function fetchSalesById(id) {
   const salesId = String(id ?? "").trim();
   if (!salesId) throw new Error("معرّف الموظف غير صالح");
   const res = await fetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
-    headers: { Accept: "application/json" },
+    headers: await salesHeaders(),
   });
   const data = await parseResponse(res);
   return data?.sale ?? data?.data ?? data;

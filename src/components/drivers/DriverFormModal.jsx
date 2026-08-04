@@ -10,7 +10,7 @@ import {
   SAUDI_IBAN_DIGITS,
 } from "../../lib/phoneValidation.js";
 import { fetchCities, NATIONALITY_OPTIONS } from "../../services/cityService.js";
-import { getDriverBankingData, saveDriverBankingData } from "../../lib/driverBanking.js";
+import { getDriverBankingData, saveDriverBankingData, bankingStatusFromBalance, isWalletBalanceDebtor } from "../../lib/driverBanking.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 const DRIVER_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -291,7 +291,7 @@ export default function DriverFormModal({ isOpen, onClose, driverData, onSaved, 
   const ibanInvalid = String(form.iban ?? "").length > 0 && !ibanValidation.valid;
   const bankingValid =
     form.banking_status === "مؤهل" ||
-    (form.banking_status === "غير مؤهل" && Number(form.balance) > 0);
+    (form.banking_status === "غير مؤهل" && isWalletBalanceDebtor(form.balance));
 
   const isCreateFormValid = useMemo(() => {
     if (!isGenderSelected || !phoneValidation.valid || !emailValidation.valid || !bankingValid) return false;
@@ -315,7 +315,7 @@ export default function DriverFormModal({ isOpen, onClose, driverData, onSaved, 
       return false;
     }
     if (!bankingValid) {
-      onToast?.("error", "يرجى إدخال رصيد المديونية");
+      onToast?.("error", "غير المؤهل يتطلب رصيداً سالباً (مديونية)");
       return false;
     }
     if (!isEditing && !ibanValidation.valid) {
@@ -577,13 +577,23 @@ export default function DriverFormModal({ isOpen, onClose, driverData, onSaved, 
               <FormField
                 label="رصيد المحفظة"
                 value={form.balance}
-                onChange={u("balance")}
+                onChange={(v) => {
+                  setForm((current) => ({
+                    ...current,
+                    balance: v,
+                    banking_status: bankingStatusFromBalance(v),
+                  }));
+                }}
                 type="number"
                 placeholder="0"
                 required={form.banking_status === "غير مؤهل"}
                 inputMode="decimal"
-                invalid={form.banking_status === "غير مؤهل" && Number(form.balance) <= 0}
-                hint={form.banking_status === "غير مؤهل" ? "أدخل قيمة المديونية / الرصيد" : "رصيد المحفظة (wallet_balance)"}
+                invalid={form.banking_status === "غير مؤهل" && !isWalletBalanceDebtor(form.balance)}
+                hint={
+                  form.banking_status === "غير مؤهل"
+                    ? "أدخل رصيداً سالباً (مثال: -500) للمديونية"
+                    : "رصيد المحفظة — سالب فقط يجعل الحالة غير مؤهل"
+                }
               />
             </div>
             <FormField label="اسم البنك" value={form.bank_name} onChange={u("bank_name")} placeholder="ادخل اسم البنك" required={!isEditing} />

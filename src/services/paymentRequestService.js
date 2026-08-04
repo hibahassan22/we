@@ -1,3 +1,14 @@
+import { fetchTripById, fetchTripWithoutDriverById } from "./tripService.js";
+import { normalizeMediaUrl } from "../lib/driverMedia.js";
+import {
+  buildPaymentDetailRows,
+  PAYMENT_TRANSFER_LABELS,
+  resolvePaymentDriver,
+  resolvePaymentCreatedBy,
+  resolvePaymentApprovedBy,
+  PaymentDetailLine,
+} from "../lib/paymentRequestDisplay.jsx";
+
 const API_BASE = "/api";
 
 function parseList(json) {
@@ -22,28 +33,84 @@ export async function fetchApprovedPayments() {
   return fetchPaymentRequests({ status: "approved" });
 }
 
-export function normalizeApprovedPayment(item) {
+export function normalizeApprovedPayment(item, lookups = null) {
+  const { driverId, driverName } = resolvePaymentDriver(item, lookups);
+  const transferMethodKey = String(item.transfer_method ?? "").toLowerCase();
+  const transferImageRaw = item.transfer_image ?? item.transfer_image_url ?? "";
+
   return {
     id: item.id,
     tripId: item.trip_id,
-    driverName: item.driver_id ?? item.driver_name ?? "—",
-    amount: Number(item.paid_amount ?? 0),
-    fromAccount: item.from_account ?? "",
-    toAccount: item.to_account ?? "",
+    driverId,
+    driverName,
+    senderName: item.sender_name ?? "",
+    receiverName: item.receiver_name ?? item.cash_recipient_name ?? "",
+    amount: Number(item.paid_amount ?? item.amount_paid ?? 0),
+    fromAccount: item.from_account ?? item.account_number ?? "",
+    toAccount: item.to_account ?? item.recipient_account ?? "",
+    receiverAccountNumber: item.receiver_account_number ?? "",
     transferMethod: item.transfer_method ?? "",
-    transferImage: item.transfer_image ?? null,
+    transferMethodLabel:
+      PAYMENT_TRANSFER_LABELS[transferMethodKey] ?? item.transfer_method ?? "",
+    receiverType: item.receiver_type ?? "",
+    paymentType: item.payment_type ?? "",
+    tripEditRequestId: item.trip_edit_request_id ?? null,
+    bankId: item.bank_id ?? null,
+    bankName: item.bank_name ?? "",
+    nextPaymentDate: item.next_payment_date ?? "",
+    nextPaymentAmount: item.next_payment_amount ?? "",
+    isSettlement: item.is_settlement,
+    transferImage: transferImageRaw ? normalizeMediaUrl(transferImageRaw) : "",
     paymentDate: item.payment_date ?? "",
     notes: item.notes ?? "",
     status: item.status ?? "approved",
     createdAt: item.created_at ?? "",
+    approvedAt: item.approved_at ?? item.updated_at ?? "",
+    createdByName: resolvePaymentCreatedBy(item, lookups) ?? "",
+    approvedByName: resolvePaymentApprovedBy(item) ?? "",
+    detailRows: buildPaymentDetailRows(item, lookups),
+    raw: item,
   };
 }
 
+/** سائق الرحلة المسند — لموافقة طلب الدفعة */
+export async function resolveDriverIdForTrip(tripId) {
+  const tid = String(tripId ?? "").trim();
+  if (!tid) return null;
+
+  const pickDriverId = (trip) => {
+    if (!trip) return null;
+    const id = trip.driver_id ?? trip.driver?.id;
+    if (id == null || id === "") return null;
+    return String(id);
+  };
+
+  try {
+    const fromWithout = pickDriverId(await fetchTripWithoutDriverById(tid));
+    if (fromWithout) return fromWithout;
+  } catch {
+    /* try regular trip */
+  }
+
+  try {
+    return pickDriverId(await fetchTripById(tid));
+  } catch {
+    return null;
+  }
+}
+
 /** POST /api/trip/payment/approve/{id} */
-export async function approvePaymentRequest(id) {
+export async function approvePaymentRequest(id, { driver_id, driverId } = {}) {
+  const resolvedDriver = driver_id ?? driverId;
+  const fd = new FormData();
+  if (resolvedDriver != null && resolvedDriver !== "") {
+    fd.append("driver_id", String(resolvedDriver));
+  }
+
   const res = await fetch(`${API_BASE}/trip/payment/approve/${id}`, {
     method: "POST",
     headers: { Accept: "application/json" },
+    body: fd,
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {

@@ -1,5 +1,5 @@
-/** تشخيص شات الرحلات — فعّال في التطوير أو VITE_TRIP_CHAT_DEBUG=1 */
-const ENABLED = import.meta.env.DEV || import.meta.env.VITE_TRIP_CHAT_DEBUG === "true";
+/** تشخيص شات الرحلات — فعّال فقط مع VITE_TRIP_CHAT_DEBUG=1 */
+const ENABLED = import.meta.env.VITE_TRIP_CHAT_DEBUG === "true";
 
 export function logTripChat(stage, payload = {}) {
   if (!ENABLED) return;

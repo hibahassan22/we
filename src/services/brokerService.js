@@ -1,11 +1,17 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { getIdToken } from "./authService.js";
+import { normalizeRefundMethodApi, REFUND_METHOD_API } from "../lib/refundMethods.js";
+import { fetchApprovedRefundDriverRows } from "./refundService.js";
+import { buildTerminatedWithoutDriverPayload } from "./tripService.js";
 
 const API_BASE = "/api";
 
 function asList(json) {
   if (Array.isArray(json)) return json;
   if (Array.isArray(json?.data)) return json.data;
+  if (Array.isArray(json?.value)) return json.value;
+  if (Array.isArray(json?.requests)) return json.requests;
+  if (Array.isArray(json?.trip_edit_requests)) return json.trip_edit_requests;
   if (Array.isArray(json?.brokers)) return json.brokers;
   return [];
 }
@@ -299,22 +305,413 @@ export async function submitBrokerWithdrawRequest({ trip_id, broker_id }) {
   return json;
 }
 
-/** وسطاء بسحب معتمد — من trip-edit-requeststest (لا يوجد مسار approved-broker-withdrawals على السيرفر) */
-export async function fetchApprovedBrokerWithdrawals(signal) {
-  return fetchApprovedBrokerWithdrawalsFallback(signal);
+/** طلبات تعديل معتمدة وغير مدفوعة — GET /api/trip-edit-requestsapproved */
+function isUnpaidEditRequest(row) {
+  return Number(row?.is_paid ?? 0) === 0;
+}
+
+function isApprovedEditRequest(row) {
+  const st = String(row?.status ?? row?.request_status ?? "").toLowerCase();
+  if (!st) return true;
+  return st === "approved" || st === "موافق";
+}
+
+function isPendingEditRequest(row) {
+  const st = String(row?.status ?? row?.request_status ?? "pending").toLowerCase();
+  return st === "pending" || st === "معلق";
+}
+
+async function fetchTripEditRequestsFromPaths(paths, signal) {
+  for (const segment of paths) {
+    try {
+      const res = await fetch(`${API_BASE}/${segment}`, {
+        headers: await authJsonHeaders(),
+        signal,
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      return asList(json);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+    }
+  }
+  return [];
+}
+
+/** GET /api/trip-edit-requests — طلبات معلّقة (سحب وسيط / استرداد / تعديل رحلة) */
+export async function fetchPendingTripEditRequests(signal) {
+  const list = await fetchTripEditRequestsFromPaths(
+    ["trip-edit-requests", "trip-edit-requeststest"],
+    signal,
+  );
+  return list.filter(isPendingEditRequest);
+}
+
+function resolveDriverIdFromEditRequest(row) {
+  if (!row || typeof row !== "object") return null;
+  const ch = parseChangesObject(row.changes);
+  const id =
+    ch.driver_id
+    ?? row.driver_id
+    ?? row.trip?.driver_id
+    ?? row.trip?.driver?.id;
+  if (id == null || id === "") return null;
+  const s = String(id).trim();
+  return /^\d+$/.test(s) ? s : null;
+}
+
+function parseApproveError(json, status) {
+  return (
+    json?.message
+    ?? json?.error
+    ?? (typeof json?.errors === "object"
+      ? Object.values(json.errors).flat().join(" — ")
+      : null)
+    ?? `فشل الموافقة (${status})`
+  );
+}
+
+const TRIP_WITHOUT_UNSUPPORTED_EDIT_KEYS = new Set([
+  "refund_to_wallet",
+  "wallet_refund_amount",
+  "is_settlement",
+]);
+
+function mergedEditChangeValues(row) {
+  const ch = parseChangesObject(row?.changes);
+  const extra = row?.new_values ?? row?.new_data ?? row?.after ?? {};
+  return typeof extra === "object" && !Array.isArray(extra) ? { ...ch, ...extra } : ch;
+}
+
+function editRowNeedsTripWithoutTerminatedSanitize(row) {
+  const ch = mergedEditChangeValues(row);
+  if (ch.refund_to_wallet != null && ch.refund_to_wallet !== "" && ch.refund_to_wallet !== 0) {
+    return true;
+  }
+  if (ch.wallet_refund_amount != null && ch.wallet_refund_amount !== "") {
+    return true;
+  }
+  if (ch.is_settlement != null && ch.is_settlement !== "" && ch.is_settlement !== 0) {
+    return true;
+  }
+  return false;
+}
+
+function terminatedPayloadFromEditRow(row) {
+  const ch = mergedEditChangeValues(row);
+  const nextAmt = Number(ch.next_payment_amount);
+  const hasNext =
+    ch.next_payment_date
+    && Number.isFinite(nextAmt)
+    && nextAmt > 0;
+  return buildTerminatedWithoutDriverPayload({
+    collectedAmount:
+      ch.actual_collected_amount ?? ch.collected_amount ?? ch.amount_collected,
+    newCommission: ch.new_commission ?? ch.our_commission,
+    action: hasNext ? "next_payment" : "settlement",
+    nextPaymentDate: ch.next_payment_date,
+    nextPaymentAmount: ch.next_payment_amount,
+  });
+}
+
+function extractPendingEditRequestId(json) {
+  if (!json || typeof json !== "object") return null;
+  return (
+    json.trip_edit_request_id
+    ?? json.request_id
+    ?? json.data?.trip_edit_request_id
+    ?? json.data?.request_id
+    ?? json.trip_edit_request?.id
+  );
+}
+
+async function putTripWithoutTerminated(tripId, payload) {
+  const res = await fetch(`${API_BASE}/TripWithout/${encodeURIComponent(tripId)}`, {
+    method: "PUT",
+    headers: await authJsonHeaders(true),
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(parseApproveError(json, res.status));
+  }
+  return json;
+}
+
+/** إعادة تطبيق متكنسلة بصيغة Postman ثم إغلاق الطلب القديم */
+async function approveTerminatedTripWithoutViaReapply(oldId, row, driverId) {
+  const tripId = resolveEditRequestTripId(row);
+  if (!tripId) {
+    throw new Error("معرّف الرحلة غير متوفر في طلب التعديل");
+  }
+  const payload = terminatedPayloadFromEditRow(row);
+  const applied = await putTripWithoutTerminated(tripId, payload);
+  const newReqId = extractPendingEditRequestId(applied);
+  const newIdStr = newReqId != null ? String(newReqId) : null;
+
+  if (newIdStr && newIdStr !== String(oldId)) {
+    await approveTripEditRequest(newIdStr, {
+      driver_id: driverId,
+      editRequestRow: null,
+      skipSanitize: true,
+    });
+    await rejectTripEditRequest(oldId).catch(() => {});
+    return applied;
+  }
+
+  try {
+    await approveTripEditRequest(oldId, {
+      driver_id: driverId,
+      editRequestRow: null,
+      skipSanitize: true,
+    });
+    return applied;
+  } catch (err) {
+    const msg = String(err?.message ?? "");
+    if (msg.includes("refund_to_wallet") || msg.includes("wallet_refund")) {
+      await rejectTripEditRequest(oldId);
+      return { ...applied, message: "تم تطبيق التسوية وإغلاق الطلب القديم" };
+    }
+    throw err;
+  }
+}
+
+/** POST /api/trip-edit-approve/{id} */
+export async function approveTripEditRequest(id, {
+  driver_id,
+  driverId,
+  editRequestRow,
+  skipSanitize = false,
+} = {}) {
+  const resolvedDriver = driver_id ?? driverId;
+  if (!skipSanitize && editRequestRow && editRowNeedsTripWithoutTerminatedSanitize(editRequestRow)) {
+    return approveTerminatedTripWithoutViaReapply(id, editRequestRow, resolvedDriver);
+  }
+
+  const headers = await authJsonHeaders();
+  const init = { method: "POST", headers };
+  if (resolvedDriver != null && resolvedDriver !== "") {
+    const fd = new FormData();
+    fd.append("driver_id", String(resolvedDriver));
+    init.body = fd;
+  }
+
+  const res = await fetch(`${API_BASE}/trip-edit-approve/${encodeURIComponent(id)}`, init);
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = parseApproveError(json, res.status);
+    if (
+      !skipSanitize
+      && editRequestRow
+      && (msg.includes("refund_to_wallet") || msg.includes("wallet_refund"))
+    ) {
+      return approveTerminatedTripWithoutViaReapply(id, editRequestRow, resolvedDriver);
+    }
+    throw new Error(msg);
+  }
+  return json;
+}
+
+/** POST /api/trip-edit-reject/{id} */
+export async function rejectTripEditRequest(id) {
+  const res = await fetch(`${API_BASE}/trip-edit-reject/${encodeURIComponent(id)}`, {
+    method: "POST",
+    headers: await authJsonHeaders(),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(parseApproveError(json, res.status));
+  }
+  return json;
+}
+
+export { resolveDriverIdFromEditRequest };
+
+async function fetchApprovedTripEditRequestsList(signal) {
+  return fetchTripEditRequestsFromPaths(
+    ["trip-edit-requestsapproved", "trip-edit-requeststest"],
+    signal,
+  );
+}
+
+/** قائمة طلبات التعديل المعتمدة (إضافة دفعة — is_paid=0) */
+export async function fetchApprovedTripEditRequests(signal) {
+  return fetchApprovedTripEditRequestsList(signal);
 }
 
 function parseChangesObject(raw) {
   if (!raw) return {};
-  if (typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (Array.isArray(raw)) {
+    if (raw.length === 1 && raw[0] && typeof raw[0] === "object" && !Array.isArray(raw[0])) {
+      return raw[0];
+    }
+    return {};
+  }
+  if (typeof raw === "object") return raw;
   if (typeof raw === "string") {
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return parseChangesObject(parsed);
     } catch {
       return {};
     }
   }
   return {};
+}
+
+function resolveEditRequestTripId(row) {
+  const ch = parseChangesObject(row.changes);
+  return row.trip_id ?? ch.trip_id ?? row.trip?.id ?? ch.trip?.id;
+}
+
+function isAnotherDriverRefundRow(row) {
+  const ch = parseChangesObject(row.changes);
+  const method = normalizeRefundMethodApi(
+    ch.refund_method ?? row.refund_method ?? ch.method ?? "",
+  );
+  return method === REFUND_METHOD_API.another_driver;
+}
+
+async function fetchApprovedAnotherDriverRefunds(signal) {
+  try {
+    return await fetchApprovedRefundDriverRows(signal);
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return [];
+  }
+}
+
+function isDriverRefundRequestType(row) {
+  const t = String(row.request_type ?? "").toLowerCase();
+  return t === "driver_refund" || t === "driver_refund_request";
+}
+
+function shouldIncludeTripEditRefundRow(row) {
+  if (isDriverRefundRequestType(row)) return true;
+  if (String(row.request_type ?? "").toLowerCase() !== "refund") return false;
+  const tripId = resolveEditRequestTripId(row);
+  if (tripId != null && tripId !== "") {
+    return isAnotherDriverRefundRow(row);
+  }
+  const ch = parseChangesObject(row.changes);
+  return Boolean(ch.driver_id ?? row.driver_id);
+}
+
+function buildRefundRecipientLabel({
+  tripEditRequestId,
+  refundAmount,
+  driverName,
+  salesName,
+  tripId,
+  isDriverBalanceRefund,
+}) {
+  const who = driverName || salesName || "مستفيد";
+  if (isDriverBalanceRefund || tripId == null || tripId === "") {
+    return `${who} — استرداد رصيد: ${refundAmount} ر.س — طلب #${tripEditRequestId}`;
+  }
+  return `${who} — المبلغ المسترد : ${refundAmount} ر.س — طلب #${tripEditRequestId}`;
+}
+
+function rowToMapPayload(row) {
+  const ch = parseChangesObject(row.changes);
+  return {
+    id: row.id,
+    request_id: row.id,
+    broker_id: row.broker_id ?? ch.broker_id,
+    trip_id: row.trip_id ?? ch.trip_id,
+    broker: row.broker,
+    trip: row.trip,
+    changes: ch,
+    is_paid: row.is_paid,
+    sales_name: row.sales_name,
+  };
+}
+
+/** وسطاء بسحب معتمد ولم تُسدَّد بعد (is_paid=0) — للقائمة في إضافة دفعة */
+export async function fetchApprovedBrokerWithdrawals(signal) {
+  try {
+    const list = await fetchApprovedTripEditRequestsList(signal);
+    const rows = list.filter((row) => {
+      if (String(row.request_type ?? "").toLowerCase() !== "broker_withdraw") return false;
+      if (!isUnpaidEditRequest(row)) return false;
+      return isApprovedEditRequest(row);
+    });
+    return mapApprovedBrokerWithdrawRows(rows.map(rowToMapPayload));
+  } catch {
+    return [];
+  }
+}
+
+/** جلب طلبات الوسيط والاسترداد غير المدفوعة دفعة واحدة */
+export async function fetchUnpaidApprovedPaymentRequests(signal) {
+  const [list, driverRefunds] = await Promise.all([
+    fetchApprovedTripEditRequestsList(signal).catch(() => []),
+    fetchApprovedAnotherDriverRefunds(signal),
+  ]);
+
+  const unpaidApproved = list.filter((row) => isUnpaidEditRequest(row) && isApprovedEditRequest(row));
+
+  const brokerWithdrawals = mapApprovedBrokerWithdrawRows(
+    unpaidApproved
+      .filter((row) => String(row.request_type ?? "").toLowerCase() === "broker_withdraw")
+      .map(rowToMapPayload),
+  );
+
+  const refundById = new Map();
+
+  unpaidApproved
+    .filter(shouldIncludeTripEditRefundRow)
+    .forEach((row) => {
+      const ch = parseChangesObject(row.changes);
+      const amount = Number(ch.refund_amount ?? row.refund_amount ?? 0) || 0;
+      const tripEditRequestId = row.id ?? row.request_id;
+      const tripId = resolveEditRequestTripId(row);
+      const driverId = ch.driver_id ?? row.driver_id ?? null;
+      if (!tripEditRequestId) return;
+      if ((tripId == null || tripId === "") && !driverId) return;
+      const sales = row.sales_name ? String(row.sales_name).trim() : "";
+      const isDriverBalanceRefund = (tripId == null || tripId === "") && Boolean(driverId);
+      refundById.set(String(tripEditRequestId), {
+        tripEditRequestId,
+        tripId: tripId != null && tripId !== "" ? String(tripId) : null,
+        driverId: driverId != null ? String(driverId) : null,
+        refundAmount: amount,
+        driverName: ch.driver_name ?? row.driver_name ?? null,
+        salesName: sales,
+        isDriverBalanceRefund,
+        refundMethod: ch.refund_method ?? row.refund_method ?? "",
+        label: buildRefundRecipientLabel({
+          tripEditRequestId,
+          refundAmount: amount,
+          driverName: ch.driver_name ?? row.driver_name ?? null,
+          salesName: sales,
+          tripId,
+          isDriverBalanceRefund,
+        }),
+      });
+    });
+
+  for (const r of driverRefunds) {
+    const key = String(r.tripEditRequestId);
+    if (Number(r.raw?.is_paid ?? 0) === 1) continue;
+    refundById.set(key, {
+      ...r,
+      label: buildRefundRecipientLabel({
+        tripEditRequestId: r.tripEditRequestId,
+        refundAmount: r.refundAmount,
+        driverName: r.driverName,
+        salesName: r.salesName,
+        tripId: r.tripId,
+        isDriverBalanceRefund: r.isDriverBalanceRefund,
+      }),
+    });
+  }
+
+  const refunds = Array.from(refundById.values()).filter(
+    (r) => r.tripEditRequestId && (r.tripId || r.driverId),
+  );
+
+  return { brokerWithdrawals, refunds };
 }
 
 function mapApprovedBrokerWithdrawRows(list) {
@@ -327,56 +724,77 @@ function mapApprovedBrokerWithdrawRows(list) {
       brokerId: broker?.id ?? row.broker_id ?? ch.broker_id,
       trip,
       tripId: trip?.id ?? row.trip_id ?? ch.trip_id,
+      tripEditRequestId: row.id ?? row.request_id ?? row.trip_edit_request_id,
       amount: Number(ch.amount ?? row.amount ?? trip.broker_commission ?? trip.our_commission ?? 0) || 0,
+      isPaid: Number(row.is_paid ?? 0) === 1,
     };
-  }).filter((r) => r.brokerId && r.tripId);
+  }).filter((r) => r.brokerId && r.tripId && r.tripEditRequestId && !r.isPaid);
 }
 
-async function fetchApprovedBrokerWithdrawalsFallback(signal) {
+function formatPaymentRecipientLabel(displayName, amount) {
+  const who = String(displayName ?? "").trim() || "—";
+  const n = Number(amount);
+  const amt = Number.isFinite(n) ? `${n.toLocaleString("ar-SA")} ر.س` : "";
+  return amt ? `${who} — ${amt}` : who;
+}
+
+/** كل سحوبات الوسطاء المعتمدة وغير المدفوعة — بدون فلترة بالرحلة */
+export function listApprovedBrokerRecipients(rows) {
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const brokerLabel =
+      [r.broker?.name, r.broker?.last_name].filter(Boolean).join(" ").trim()
+      || r.broker?.name?.trim()
+      || `وسيط #${r.brokerId}`;
+    return {
+      id: r.tripEditRequestId,
+      trip_edit_request_id: r.tripEditRequestId,
+      broker_id: r.brokerId,
+      name: formatPaymentRecipientLabel(brokerLabel, r.amount),
+      last_name: "",
+      phone: r.broker?.phone ?? "",
+      broker_code: r.broker?.broker_code ?? "",
+      withdraw_amount: r.amount,
+      trip_id: r.tripId,
+    };
+  });
+}
+
+/** @deprecated استخدم listApprovedBrokerRecipients */
+export function filterApprovedBrokerRecipients(rows, _tripId) {
+  return listApprovedBrokerRecipients(rows);
+}
+
+/** طلبات استرداد معتمدة وغير مدفوعة — للقائمة في إضافة دفعة */
+export async function fetchApprovedRefundEditRequests(signal) {
   try {
-    const res = await fetch(`${API_BASE}/trip-edit-requeststest`, {
-      headers: await authJsonHeaders(),
-      signal,
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    const list = asList(json);
-    const approved = list.filter((row) => {
-      if (String(row.request_type ?? "").toLowerCase() !== "broker_withdraw") return false;
-      const st = String(row.status ?? row.request_status ?? "").toLowerCase();
-      return st === "approved" || st === "موافق";
-    });
-    return mapApprovedBrokerWithdrawRows(
-      approved.map((row) => {
-        const ch = parseChangesObject(row.changes);
-        return {
-          broker_id: row.broker_id ?? ch.broker_id,
-          trip_id: row.trip_id ?? ch.trip_id,
-          broker: row.broker,
-          trip: row.trip,
-          changes: ch,
-        };
-      }),
-    );
+    const { refunds } = await fetchUnpaidApprovedPaymentRequests(signal);
+    return refunds;
   } catch {
     return [];
   }
 }
 
-/** وسطاء معتمدون لرحلة معيّنة (لإسناد دفعة / عمولة وسيط) */
-export function filterApprovedBrokerRecipients(rows, tripId) {
-  const tid = String(tripId ?? "").trim();
-  if (!tid) return [];
-  return rows
-    .filter((r) => String(r.tripId) === tid)
-    .map((r) => ({
-      id: r.brokerId,
-      name: r.broker?.name ?? "",
+/** كل طلبات الاسترداد المعتمدة وغير المدفوعة — للقائمة في إضافة دفعة (بدون فلترة بالرحلة) */
+export function listApprovedRefundRecipients(rows) {
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const who = r.driverName || r.salesName || "مستفيد";
+    return {
+      id: r.tripEditRequestId,
+      trip_edit_request_id: r.tripEditRequestId,
+      name: formatPaymentRecipientLabel(who, r.refundAmount),
       last_name: "",
-      phone: r.broker?.phone ?? "",
-      broker_code: r.broker?.broker_code ?? "",
-      withdraw_amount: r.amount,
-    }));
+      phone: r.driverPhone ?? "",
+      refund_amount: r.refundAmount,
+      driver_id: r.driverId,
+      trip_id: r.tripId,
+      request_id: r.tripEditRequestId,
+    };
+  });
+}
+
+/** @deprecated استخدم listApprovedRefundRecipients — لا يُفلتر بالرحلة */
+export function filterApprovedRefundRecipients(rows, _tripId) {
+  return listApprovedRefundRecipients(rows);
 }
 
 /** POST /api/brokers — FormData */

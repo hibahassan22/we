@@ -10,22 +10,25 @@ import DriverFormModal from "./drivers/DriverFormModal.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
 import { getDriverBankAccount } from "../lib/driverUtils.js";
-import { getDriverBankingData, saveDriverBankingData } from "../lib/driverBanking.js";
+import { getDriverBankingData, bankingStatusFromBalance, isWalletBalanceDebtor, saveDriverBankingData, extractWalletBalanceFromResponse, parseWalletBalance } from "../lib/driverBanking.js";
 import {
-  fetchApprovedBrokerWithdrawals,
-  filterApprovedBrokerRecipients,
+  fetchUnpaidApprovedPaymentRequests,
+  listApprovedBrokerRecipients,
+  listApprovedRefundRecipients,
 } from "../services/brokerService.js";
 
 const readOnlyInputClass = `${modalInputClass} bg-gray-50 text-gray-600 cursor-not-allowed`;
 
 const createEmptyForm = (totalPrice = "") => ({
   total_price: totalPrice,
+  our_commission: "",
   amount_paid: "",
   recipient_type: "",
   transfer_method: "",
   driver_id: "",
   sender_driver_id: "",
   recipient_driver_id: "",
+  trip_edit_request_id: "",
   recipient_mode: "",
   cash_recipient_name: "",
   custom_sender_name: "",
@@ -51,10 +54,10 @@ function getDriverPhone(driver) {
   return String(driver?.phone ?? "").trim();
 }
 
-function matchesDriverSearch(driver, query) {
+function matchesDriverSearch(driver, query, labelFn = getDriverName) {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  const name = getDriverName(driver).toLowerCase();
+  const name = labelFn(driver).toLowerCase();
   const phone = getDriverPhone(driver).replace(/\s/g, "");
   const qDigits = q.replace(/\s/g, "");
   return name.includes(q) || (qDigits && phone.includes(qDigits));
@@ -69,6 +72,8 @@ function DriverSearchSelect({
   placeholder = "ابحث بالاسم أو الرقم...",
   canAddDriver = false,
   onAddDriver,
+  emptyMessage = "لا يوجد سائقون",
+  getOptionLabel = getDriverName,
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -79,7 +84,7 @@ function DriverSearchSelect({
     [drivers, value]
   );
 
-  const selectedLabel = selected ? getDriverName(selected) : "";
+  const selectedLabel = selected ? getOptionLabel(selected) : "";
 
   useEffect(() => {
     if (selected) {
@@ -91,8 +96,8 @@ function DriverSearchSelect({
 
   const filtered = useMemo(() => {
     if (selected && query === selectedLabel) return drivers;
-    return drivers.filter((d) => matchesDriverSearch(d, query));
-  }, [drivers, query, selected, selectedLabel]);
+    return drivers.filter((d) => matchesDriverSearch(d, query, getOptionLabel));
+  }, [drivers, query, selected, selectedLabel, getOptionLabel]);
 
   const isSearching = query.trim().length > 0 && (!selected || query !== selectedLabel);
   const showAddButton = canAddDriver && isSearching && filtered.length === 0 && !loading;
@@ -120,7 +125,7 @@ function DriverSearchSelect({
 
   const handleSelect = (driver) => {
     onChange(String(driver.id));
-    setQuery(getDriverName(driver));
+    setQuery(getOptionLabel(driver));
     setOpen(false);
   };
 
@@ -146,7 +151,7 @@ function DriverSearchSelect({
           <ul className="absolute z-30 mt-1 w-full max-h-44 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg py-1">
             {filtered.length === 0 ? (
               <li className="px-3 py-2.5 text-xs text-gray-400 text-right">
-                {isSearching ? "لا توجد نتائج" : "لا يوجد سائقون"}
+                {isSearching ? "لا توجد نتائج" : emptyMessage}
               </li>
             ) : (
               filtered.map((driver) => (
@@ -159,7 +164,7 @@ function DriverSearchSelect({
                       String(driver.id) === String(value) ? "bg-amber-50 text-[#c9a84c] font-medium" : "text-gray-700"
                     }`}
                   >
-                    <span className="block">{getDriverName(driver)}</span>
+                    <span className="block">{getOptionLabel(driver)}</span>
                     {getDriverPhone(driver) && (
                       <span className="block text-[11px] text-gray-400 mt-0.5" dir="ltr">
                         {getDriverPhone(driver)}
@@ -185,6 +190,86 @@ function DriverSearchSelect({
         </button>
       )}
     </div>
+  );
+}
+
+function TripSenderFields({
+  label = "اسم المرسل",
+  useOtherSender,
+  onEnableOtherSender,
+  onRestoreTripSender,
+  tripSenderName,
+  hasTripDriver,
+  customSenderName,
+  onCustomSenderNameChange,
+  accountNumber,
+  onAccountNumberChange,
+  tripDriverAccount,
+  isSubmitting,
+}) {
+  const fromAccountValue = useOtherSender
+    ? accountNumber
+    : accountNumber || tripDriverAccount || "";
+
+  return (
+    <>
+      <ModalField label={label} required>
+        {!useOtherSender ? (
+          <div className="flex gap-2 items-stretch">
+            <input
+              type="text"
+              value={tripSenderName || "—"}
+              readOnly
+              className={`${readOnlyInputClass} flex-1`}
+              placeholder="لا يوجد سائق مسند للرحلة"
+            />
+            <button
+              type="button"
+              onClick={onEnableOtherSender}
+              disabled={isSubmitting}
+              className="shrink-0 px-3 py-2 rounded-xl border border-[#c9a84c] text-[#c9a84c] text-xs font-bold hover:bg-amber-50 transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              مرسل آخر
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex gap-2 items-center justify-between">
+              <button
+                type="button"
+                onClick={onRestoreTripSender}
+                disabled={isSubmitting || !hasTripDriver}
+                className="text-[11px] text-[#c9a84c] font-semibold hover:underline disabled:opacity-40"
+              >
+                الرجوع لسائق الرحلة
+              </button>
+              <span className="text-[11px] text-gray-400">مرسل آخر</span>
+            </div>
+            <input
+              type="text"
+              value={customSenderName}
+              onChange={(e) => onCustomSenderNameChange(e.target.value)}
+              placeholder="اكتب اسم المرسل..."
+              className={modalInputClass}
+              disabled={isSubmitting}
+            />
+          </div>
+        )}
+      </ModalField>
+
+      <ModalField label="رقم الحساب" hint="من حساب المرسل (from account)" required={useOtherSender}>
+        <input
+          type="text"
+          value={fromAccountValue}
+          onChange={(e) => onAccountNumberChange(e.target.value)}
+          readOnly={!useOtherSender}
+          className={useOtherSender ? modalInputClass : readOnlyInputClass}
+          placeholder={useOtherSender ? "رقم حساب المرسل" : "—"}
+          disabled={isSubmitting}
+          dir="ltr"
+        />
+      </ModalField>
+    </>
   );
 }
 
@@ -240,6 +325,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
   const [useOtherSender, setUseOtherSender] = useState(false);
   const [assignedDriver, setAssignedDriver] = useState(null);
   const [brokerWithdrawRows, setBrokerWithdrawRows] = useState([]);
+  const [refundEditRows, setRefundEditRows] = useState([]);
   const pendingDriverSelectRef = useRef(null);
   const wasOpenRef = useRef(false);
 
@@ -285,6 +371,9 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
           setFormData((p) => ({
             ...p,
             total_price: p.total_price || (price != null && price !== "" ? String(price) : ""),
+            our_commission:
+              p.our_commission
+              || String(trip?.our_commission ?? trip?.commission_amount ?? ""),
             sender_driver_id:
               p.sender_driver_id || (driverId != null ? String(driverId) : ""),
           }));
@@ -298,14 +387,19 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
   }, [isOpen, tripId, loadDrivers, tripTotalPrice]);
 
   useEffect(() => {
-    if (!isOpen || !tripId) return;
-    if (formData.recipient_type !== "غير" || formData.recipient_mode !== "بعمولة") return;
+    if (!isOpen) return;
     const ctrl = new AbortController();
-    fetchApprovedBrokerWithdrawals(ctrl.signal)
-      .then(setBrokerWithdrawRows)
-      .catch(() => setBrokerWithdrawRows([]));
+    fetchUnpaidApprovedPaymentRequests(ctrl.signal)
+      .then(({ brokerWithdrawals, refunds }) => {
+        setBrokerWithdrawRows(brokerWithdrawals);
+        setRefundEditRows(refunds);
+      })
+      .catch(() => {
+        setBrokerWithdrawRows([]);
+        setRefundEditRows([]);
+      });
     return () => ctrl.abort();
-  }, [isOpen, tripId, formData.recipient_type, formData.recipient_mode]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
@@ -327,49 +421,47 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
 
   const tripSenderName = resolvedAssignedDriver ? getDriverName(resolvedAssignedDriver) : "";
 
+  const driverWalletDebtor = useMemo(
+    () => isWalletBalanceDebtor(formData.driver_balance),
+    [formData.driver_balance],
+  );
+
   useEffect(() => {
     if (!isOpen || !resolvedAssignedDriver) return;
     const banking = getDriverBankingData(resolvedAssignedDriver);
     setFormData((current) => ({
       ...current,
       driver_balance: String(banking.balance),
-      driver_banking_status: banking.bankingStatus,
+      driver_banking_status: bankingStatusFromBalance(banking.balance),
     }));
   }, [isOpen, resolvedAssignedDriver]);
-
-  const handleAssignedBalanceChange = (value) => {
-    const balance = Math.max(0, Number(value) || 0);
-    setFormData((current) => ({
-      ...current,
-      driver_balance: value,
-      driver_banking_status: balance > 0 ? "غير مؤهل" : "مؤهل",
-    }));
-  };
-
-  const selectedSender = useMemo(
-    () => drivers.find((d) => String(d.id) === String(formData.sender_driver_id)),
-    [drivers, formData.sender_driver_id]
-  );
-
-  const selectedCashDriver = useMemo(
-    () => drivers.find((d) => String(d.id) === String(formData.driver_id)),
-    [drivers, formData.driver_id]
-  );
 
   const selectedRecipient = useMemo(() => {
     const pool =
       formData.recipient_mode === "بعمولة"
-        ? filterApprovedBrokerRecipients(brokerWithdrawRows, tripId)
-        : drivers;
+        ? listApprovedBrokerRecipients(brokerWithdrawRows)
+        : formData.recipient_mode === "استرداد"
+          ? listApprovedRefundRecipients(refundEditRows)
+          : drivers;
     return pool.find((d) => String(d.id) === String(formData.recipient_driver_id));
-  }, [drivers, brokerWithdrawRows, tripId, formData.recipient_driver_id, formData.recipient_mode]);
+  }, [
+    drivers,
+    brokerWithdrawRows,
+    refundEditRows,
+    tripId,
+    formData.recipient_driver_id,
+    formData.recipient_mode,
+  ]);
 
   const recipientSearchList = useMemo(() => {
     if (formData.recipient_mode === "بعمولة") {
-      return filterApprovedBrokerRecipients(brokerWithdrawRows, tripId);
+      return listApprovedBrokerRecipients(brokerWithdrawRows);
+    }
+    if (formData.recipient_mode === "استرداد") {
+      return listApprovedRefundRecipients(refundEditRows);
     }
     return drivers;
-  }, [formData.recipient_mode, brokerWithdrawRows, tripId, drivers]);
+  }, [formData.recipient_mode, brokerWithdrawRows, refundEditRows, tripId, drivers]);
 
   const isOtherRecipient = formData.recipient_type === "غير";
 
@@ -390,31 +482,43 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     });
   }, [isOpen, isBankTransfer, banks, banksLoading]);
 
-  // املأ سائق الرحلة تلقائياً في: تحويل بنكي / بوابة دفع / كاش / غير — إن لم يُفعَّل «مرسل آخر»
+  // املأ سائق الرحلة تلقائياً — إن لم يُفعَّل «مرسل آخر»
   useEffect(() => {
     if (!isOpen || useOtherSender || !resolvedAssignedDriver?.id) return;
-    const needsTripSender = isBankTransfer || isPaymentGateway || isCash || isOtherRecipient;
+    const type = formData.recipient_type;
+    const method = formData.transfer_method;
+    const needsTripSender =
+      type === "رصيد" ||
+      type === "غير" ||
+      (type === "حسابنا" &&
+        (method === "تحويل بنكي" || method === "بوابة دفع" || method === "كاش"));
     if (!needsTripSender) return;
     const id = String(resolvedAssignedDriver.id);
     const account = getDriverBankAccount(resolvedAssignedDriver) || "";
     setFormData((p) => ({
       ...p,
       sender_driver_id: id,
-      driver_id: isCash ? id : p.driver_id,
       account_number: account || p.account_number,
       custom_sender_name: "",
     }));
   }, [
     isOpen,
-    isBankTransfer,
-    isPaymentGateway,
-    isCash,
-    isOtherRecipient,
     useOtherSender,
-    resolvedAssignedDriver,
+    resolvedAssignedDriver?.id,
+    formData.recipient_type,
+    formData.transfer_method,
   ]);
 
   const set = (key, val) => setFormData((p) => ({ ...p, [key]: val }));
+
+  /** مرسل آخر: النص في الحقل = sender_name للـ API وليس driver_id */
+  const handleCustomSenderNameChange = (value) => {
+    setFormData((p) => ({
+      ...p,
+      custom_sender_name: value,
+      sender_driver_id: "",
+    }));
+  };
 
   const openAddDriver = (onSelect) => {
     pendingDriverSelectRef.current = onSelect;
@@ -445,6 +549,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     sender_driver_id: "",
     driver_id: "",
     recipient_driver_id: "",
+    trip_edit_request_id: "",
     recipient_mode: "",
     cash_recipient_name: "",
     custom_sender_name: "",
@@ -463,6 +568,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       ...p,
       recipient_type: type,
       transfer_method: "",
+      transfer_image: type === "رصيد" ? null : p.transfer_image,
       ...resetMethodFields(),
     }));
   };
@@ -477,7 +583,6 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       transfer_method: method,
       ...resetMethodFields({
         sender_driver_id: usesTripSender ? tripIdStr : "",
-        driver_id: method === "كاش" ? tripIdStr : "",
         account_number:
           usesTripSender && resolvedAssignedDriver
             ? getDriverBankAccount(resolvedAssignedDriver)
@@ -486,23 +591,11 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     }));
   };
 
-  const handleSenderChange = (driverId) => {
-    const driver = drivers.find((d) => String(d.id) === String(driverId));
-    setFormData((p) => ({
-      ...p,
-      sender_driver_id: driverId,
-      driver_id: isCash ? driverId : p.driver_id,
-      custom_sender_name: driver ? getDriverName(driver) : p.custom_sender_name,
-      account_number: driver ? getDriverBankAccount(driver) : "",
-    }));
-  };
-
   const enableOtherSender = () => {
     setUseOtherSender(true);
     setFormData((p) => ({
       ...p,
       sender_driver_id: "",
-      driver_id: isCash ? "" : p.driver_id,
       custom_sender_name: "",
       account_number: "",
     }));
@@ -515,7 +608,6 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       setFormData((p) => ({
         ...p,
         sender_driver_id: id,
-        driver_id: isCash ? id : p.driver_id,
         custom_sender_name: "",
         account_number: getDriverBankAccount(resolvedAssignedDriver) || "",
       }));
@@ -527,6 +619,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       ...p,
       recipient_mode: mode,
       recipient_driver_id: "",
+      trip_edit_request_id: "",
     }));
   };
 
@@ -539,14 +632,28 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     onClose();
   }, [onClose]);
 
+  const tripDriverAccount = resolvedAssignedDriver
+    ? getDriverBankAccount(resolvedAssignedDriver)
+    : "";
+
+  const senderFieldsProps = {
+    useOtherSender,
+    onEnableOtherSender: enableOtherSender,
+    onRestoreTripSender: restoreTripSender,
+    tripSenderName,
+    hasTripDriver: Boolean(resolvedAssignedDriver?.id),
+    customSenderName: formData.custom_sender_name,
+    onCustomSenderNameChange: handleCustomSenderNameChange,
+    accountNumber: formData.account_number,
+    onAccountNumberChange: (v) => set("account_number", v),
+    tripDriverAccount,
+    isSubmitting,
+  };
+
   const resolveSenderName = () => {
-    if (isBankTransfer || isPaymentGateway || isCash || isOtherRecipient) {
+    if (isBankTransfer || isPaymentGateway || isCash || isOtherRecipient || isBalanceRecipient) {
       if (useOtherSender) {
-        return (
-          formData.custom_sender_name.trim() ||
-          (selectedSender ? getDriverName(selectedSender) : "") ||
-          (selectedCashDriver ? getDriverName(selectedCashDriver) : "")
-        );
+        return formData.custom_sender_name.trim();
       }
       return tripSenderName;
     }
@@ -555,25 +662,32 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
 
   const validateTripOrOtherSender = (label = "المرسل") => {
     if (useOtherSender) {
-      const hasCustom = formData.custom_sender_name.trim();
-      const hasDriver = formData.sender_driver_id || (isCash && formData.driver_id);
-      if (!hasCustom && !hasDriver) {
-        toast.error(`اختر أو اكتب اسم ${label}`);
+      if (!formData.custom_sender_name.trim()) {
+        toast.error(`اكتب اسم ${label}`);
+        return false;
+      }
+      if (!formData.account_number?.trim()) {
+        toast.error("أدخل رقم حساب المرسل");
         return false;
       }
       return true;
     }
-    if (!resolvedAssignedDriver && !formData.sender_driver_id && !(isCash && formData.driver_id)) {
+    if (!resolvedAssignedDriver && !formData.sender_driver_id) {
       toast.error("لا يوجد سائق مسند للرحلة");
+      return false;
+    }
+    if (!tripDriverAccount && !formData.account_number?.trim()) {
+      toast.error("لا يوجد رقم حساب مسجّل لسائق الرحلة");
       return false;
     }
     return true;
   };
 
-  const handleRecipientDriverChange = (driverId) => {
+  const handleRecipientDriverChange = (requestId) => {
     setFormData((p) => ({
       ...p,
-      recipient_driver_id: driverId,
+      recipient_driver_id: requestId,
+      trip_edit_request_id: requestId,
     }));
   };
 
@@ -592,11 +706,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     }
 
     if (isBalanceRecipient) {
-      const driverId = resolvedAssignedDriver?.id ?? formData.sender_driver_id;
-      if (!driverId) {
-        toast.error("لا يوجد سائق مسند لدفعة الرصيد");
-        return;
-      }
+      if (!validateTripOrOtherSender("المرسل")) return;
     }
 
     if (isOurAccount && !formData.transfer_method) {
@@ -642,13 +752,26 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         toast.error("اختر استرداد أو عمولة وسيط");
         return;
       }
-      if (!formData.recipient_driver_id) {
+      const requestId = formData.trip_edit_request_id || formData.recipient_driver_id;
+      if (formData.recipient_mode === "بعمولة" || formData.recipient_mode === "استرداد") {
+        if (!requestId) {
+          toast.error(
+            formData.recipient_mode === "بعمولة"
+              ? "اختر وسيطاً (الاسم والمبلغ)"
+              : "اختر طلب استرداد (الاسم والمبلغ)",
+          );
+          return;
+        }
+      } else if (!formData.recipient_driver_id) {
         toast.error("اختر اسم المستلم");
         return;
       }
     }
 
-    const senderAccount = formData.account_number?.trim() || "";
+    let senderAccount = formData.account_number?.trim() || "";
+    if (!useOtherSender && !senderAccount && tripDriverAccount) {
+      senderAccount = tripDriverAccount;
+    }
     const recipientAccount = isCash
       ? formData.cash_recipient_name.trim()
       : isOtherRecipient
@@ -657,6 +780,8 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
 
     const payload = {
       ...formData,
+      new_commission: formData.our_commission,
+      our_commission: formData.our_commission,
       account_number: senderAccount,
       from_account: senderAccount,
       recipient_account: recipientAccount,
@@ -674,30 +799,75 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       payload.sender_driver_id = undefined;
       payload.recipient_driver_id = undefined;
       payload.recipient_mode = undefined;
+      payload.sender_name = resolveSenderName() || undefined;
+      if (isCash) {
+        payload.receiver_name = formData.cash_recipient_name.trim() || undefined;
+        payload.cash_recipient_name = formData.cash_recipient_name.trim() || undefined;
+      }
     } else if (isBalanceRecipient) {
-      payload.driver_id = String(
-        resolvedAssignedDriver?.id ?? formData.sender_driver_id ?? formData.driver_id ?? "",
-      ) || undefined;
+      const assignDriverId =
+        resolvedAssignedDriver?.id != null ? String(resolvedAssignedDriver.id) : "";
+      payload.sender_name = resolveSenderName() || undefined;
+      payload.driver_id = assignDriverId || undefined;
+      payload.wallet_balance = formData.driver_balance;
+      payload.banking_status = formData.driver_banking_status;
+      payload.driver_banking_status = formData.driver_banking_status;
       payload.sender_driver_id = undefined;
       payload.recipient_driver_id = undefined;
       payload.recipient_mode = undefined;
+      payload.commission_transfer_date = undefined;
+      payload.transfer_image = undefined;
     } else if (isOtherRecipient) {
-      payload.driver_id = formData.driver_id || formData.sender_driver_id || undefined;
-      payload.sender_driver_id = formData.sender_driver_id || undefined;
-      payload.recipient_driver_id = formData.recipient_driver_id || undefined;
-      payload.recipient_mode = formData.recipient_mode || undefined;
+      payload.payment_type =
+        formData.recipient_mode === "بعمولة"
+          ? "broker_commission"
+          : formData.recipient_mode === "استرداد"
+            ? "refund"
+            : undefined;
+      payload.trip_edit_request_id =
+        formData.trip_edit_request_id || formData.recipient_driver_id || undefined;
+      payload.sender_name = resolveSenderName() || undefined;
+      payload.driver_id = undefined;
+      payload.sender_driver_id = undefined;
+      payload.recipient_driver_id = undefined;
+      payload.recipient_mode = undefined;
+      payload.commission_transfer_date = undefined;
     }
 
     setIsSubmitting(true);
+    const balanceDriverId =
+      isBalanceRecipient && resolvedAssignedDriver?.id != null
+        ? String(resolvedAssignedDriver.id)
+        : null;
     try {
       const json = await addTripPayment(tripId, payload);
 
-      const driverId = resolvedAssignedDriver?.id ?? formData.sender_driver_id ?? formData.driver_id;
-      if (driverId) {
-        saveDriverBankingData(driverId, {
-          balance: formData.driver_balance,
-          bankingStatus: formData.driver_banking_status,
-        });
+      if (balanceDriverId) {
+        let balanceToStore = extractWalletBalanceFromResponse(json);
+        let bankingStatus = bankingStatusFromBalance(formData.driver_balance);
+        if (balanceToStore == null) {
+          try {
+            const list = await fetchAllDrivers();
+            const fresh = list.find((d) => String(d.id) === balanceDriverId);
+            if (fresh) {
+              const banking = getDriverBankingData(fresh);
+              balanceToStore = banking.balance;
+              bankingStatus = banking.bankingStatus;
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        if (balanceToStore == null) {
+          balanceToStore = parseWalletBalance(formData.driver_balance);
+        }
+        if (Number.isFinite(balanceToStore)) {
+          saveDriverBankingData(balanceDriverId, {
+            balance: balanceToStore,
+            bankingStatus,
+          });
+        }
+        window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
       }
 
       toast.success(json.message || "تمت إضافة الدفعة بنجاح");
@@ -710,7 +880,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         recipient_type: formData.recipient_type,
         sender_driver_id: formData.sender_driver_id,
         driver_id: formData.driver_id,
-        driver_name: selectedCashDriver ? getDriverName(selectedCashDriver) : "",
+        driver_name: resolveSenderName() || tripSenderName || "",
         recipient_name: isOtherRecipient
           ? (selectedRecipient ? getDriverName(selectedRecipient) : "")
           : formData.cash_recipient_name,
@@ -786,23 +956,20 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
           </ModalField>
 
           {resolvedAssignedDriver && (
-            <ModalField label="رصيد السائق الحالي">
+            <ModalField label="رصيد السائق الحالي" hint="للعرض فقط — لا يُعدَّل من هنا">
               <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  value={formData.driver_balance}
-                  onChange={(e) => handleAssignedBalanceChange(e.target.value)}
-                  className={`${modalInputClass} flex-1`}
-                  placeholder="0"
-                  disabled={isSubmitting}
-                />
+                <div
+                  className={`${readOnlyInputClass} flex-1 min-h-[2.75rem] flex items-center justify-end px-3 tabular-nums select-none pointer-events-none`}
+                  dir="ltr"
+                >
+                  {formData.driver_balance !== "" ? formData.driver_balance : "0"}
+                </div>
                 <span className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${
-                  formData.driver_banking_status === "غير مؤهل"
+                  driverWalletDebtor
                     ? "bg-red-50 text-red-600"
                     : "bg-green-50 text-green-600"
                 }`}>
-                  {formData.driver_banking_status === "غير مؤهل" ? "غير مؤهل" : "مؤهل"}
+                  {driverWalletDebtor ? "غير مؤهل" : "مؤهل"}
                 </span>
               </div>
             </ModalField>
@@ -822,6 +989,12 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
               <option value="غير">غير</option>
             </select>
           </ModalField>
+
+          {isBalanceRecipient && (
+            <div className="space-y-4">
+              <TripSenderFields label="اسم المرسل" {...senderFieldsProps} />
+            </div>
+          )}
 
           {isOurAccount && (
             <ModalField label="طريقة الدفع" required>
@@ -850,56 +1023,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
                 />
               </ModalField>
 
-              <ModalField label="اسم المرسل" required>
-                {!useOtherSender ? (
-                  <div className="flex gap-2 items-stretch">
-                    <input
-                      type="text"
-                      value={tripSenderName || "—"}
-                      readOnly
-                      className={`${readOnlyInputClass} flex-1`}
-                      placeholder="لا يوجد سائق مسند للرحلة"
-                    />
-                    <button
-                      type="button"
-                      onClick={enableOtherSender}
-                      disabled={isSubmitting}
-                      className="shrink-0 px-3 py-2 rounded-xl border border-[#c9a84c] text-[#c9a84c] text-xs font-bold hover:bg-amber-50 transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      مرسل آخر
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex gap-2 items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={restoreTripSender}
-                        disabled={isSubmitting || !resolvedAssignedDriver}
-                        className="text-[11px] text-[#c9a84c] font-semibold hover:underline disabled:opacity-40"
-                      >
-                        الرجوع لسائق الرحلة
-                      </button>
-                      <span className="text-[11px] text-gray-400">مرسل آخر</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={formData.custom_sender_name}
-                      onChange={(e) => set("custom_sender_name", e.target.value)}
-                      placeholder="اكتب اسم المرسل..."
-                      className={modalInputClass}
-                      disabled={isSubmitting}
-                    />
-                    <DriverSearchSelect
-                      {...driverSelectProps}
-                      value={formData.sender_driver_id}
-                      onChange={handleSenderChange}
-                      placeholder="أو ابحث واختر سائق..."
-                      onAddDriver={() => openAddDriver(handleSenderChange)}
-                    />
-                  </div>
-                )}
-              </ModalField>
+              <TripSenderFields label="اسم المرسل" {...senderFieldsProps} />
 
               {isBankTransfer && (
                 <ModalField label="بيانات البنك المستلم" required>
@@ -938,56 +1062,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
                 />
               </ModalField>
 
-              <ModalField label="اسم السائق" required>
-                {!useOtherSender ? (
-                  <div className="flex gap-2 items-stretch">
-                    <input
-                      type="text"
-                      value={tripSenderName || "—"}
-                      readOnly
-                      className={`${readOnlyInputClass} flex-1`}
-                      placeholder="لا يوجد سائق مسند للرحلة"
-                    />
-                    <button
-                      type="button"
-                      onClick={enableOtherSender}
-                      disabled={isSubmitting}
-                      className="shrink-0 px-3 py-2 rounded-xl border border-[#c9a84c] text-[#c9a84c] text-xs font-bold hover:bg-amber-50 transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      مرسل آخر
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex gap-2 items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={restoreTripSender}
-                        disabled={isSubmitting || !resolvedAssignedDriver}
-                        className="text-[11px] text-[#c9a84c] font-semibold hover:underline disabled:opacity-40"
-                      >
-                        الرجوع لسائق الرحلة
-                      </button>
-                      <span className="text-[11px] text-gray-400">مرسل آخر</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={formData.custom_sender_name}
-                      onChange={(e) => set("custom_sender_name", e.target.value)}
-                      placeholder="اكتب اسم السائق..."
-                      className={modalInputClass}
-                      disabled={isSubmitting}
-                    />
-                    <DriverSearchSelect
-                      {...driverSelectProps}
-                      value={formData.driver_id}
-                      onChange={handleSenderChange}
-                      placeholder="أو ابحث واختر سائق..."
-                      onAddDriver={() => openAddDriver(handleSenderChange)}
-                    />
-                  </div>
-                )}
-              </ModalField>
+              <TripSenderFields label="اسم السائق" {...senderFieldsProps} />
 
               <ModalField label="اسم المستلم" required>
                 <input
@@ -1000,61 +1075,26 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
                   required
                 />
               </ModalField>
+
+              <ModalField label="صورة التحويل">
+                <label className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-gray-500 hover:bg-gray-50 transition-colors ${isSubmitting ? "opacity-50 pointer-events-none" : ""}`}>
+                  <Upload className="w-4 h-4 text-gray-400" />
+                  <span>{formData.transfer_image ? formData.transfer_image.name : "اختر الملف"}</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept="image/*"
+                    disabled={isSubmitting}
+                    onChange={(e) => set("transfer_image", e.target.files?.[0] ?? null)}
+                  />
+                </label>
+              </ModalField>
             </div>
           )}
 
           {isOtherRecipient && (
             <div className="space-y-4">
-              <ModalField label="اسم المرسل" required>
-                {!useOtherSender ? (
-                  <div className="flex gap-2 items-stretch">
-                    <input
-                      type="text"
-                      value={tripSenderName || "—"}
-                      readOnly
-                      className={`${readOnlyInputClass} flex-1`}
-                      placeholder="لا يوجد سائق مسند للرحلة"
-                    />
-                    <button
-                      type="button"
-                      onClick={enableOtherSender}
-                      disabled={isSubmitting}
-                      className="shrink-0 px-3 py-2 rounded-xl border border-[#c9a84c] text-[#c9a84c] text-xs font-bold hover:bg-amber-50 transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      مرسل آخر
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex gap-2 items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={restoreTripSender}
-                        disabled={isSubmitting || !resolvedAssignedDriver}
-                        className="text-[11px] text-[#c9a84c] font-semibold hover:underline disabled:opacity-40"
-                      >
-                        الرجوع لسائق الرحلة
-                      </button>
-                      <span className="text-[11px] text-gray-400">مرسل آخر</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={formData.custom_sender_name}
-                      onChange={(e) => set("custom_sender_name", e.target.value)}
-                      placeholder="اكتب اسم المرسل..."
-                      className={modalInputClass}
-                      disabled={isSubmitting}
-                    />
-                    <DriverSearchSelect
-                      {...driverSelectProps}
-                      value={formData.sender_driver_id}
-                      onChange={handleSenderChange}
-                      placeholder="أو ابحث واختر سائق..."
-                      onAddDriver={() => openAddDriver(handleSenderChange)}
-                    />
-                  </div>
-                )}
-              </ModalField>
+              <TripSenderFields label="اسم المرسل" {...senderFieldsProps} />
 
               <ModalField label="اسم المستلم" required>
                 <div className="flex gap-2 mb-2">
@@ -1081,26 +1121,59 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
                   <>
                     <DriverSearchSelect
                       drivers={recipientSearchList}
-                      loading={formData.recipient_mode === "بعمولة" ? false : driversLoading}
+                      loading={
+                        formData.recipient_mode === "بعمولة" || formData.recipient_mode === "استرداد"
+                          ? false
+                          : driversLoading
+                      }
                       disabled={isSubmitting}
                       canAddDriver={false}
                       value={formData.recipient_driver_id}
                       onChange={handleRecipientDriverChange}
+                      emptyMessage={
+                        formData.recipient_mode === "استرداد"
+                          ? "لا يوجد استرداد (سائق آخر) معتمد وغير مدفوع"
+                          : formData.recipient_mode === "بعمولة"
+                            ? "لا يوجد وسيط بسحب معتمد وغير مدفوع"
+                            : "لا يوجد سائقون"
+                      }
+                      getOptionLabel={(item) => item.name || getDriverName(item)}
                       placeholder={
                         formData.recipient_mode === "بعمولة"
-                          ? "اختر وسيطاً بسحب معتمد لهذه الرحلة..."
-                          : `ابحث عن مستلم (${formData.recipient_mode})...`
+                          ? "اختر وسيطاً (الاسم والمبلغ)..."
+                          : formData.recipient_mode === "استرداد"
+                            ? "اختر طلب استرداد معتمد (الاسم والمبلغ)..."
+                            : `ابحث عن مستلم (${formData.recipient_mode})...`
                       }
                     />
                     {formData.recipient_mode === "بعمولة" && !recipientSearchList.length && (
                       <p className="text-xs text-amber-700 text-right mt-1">
-                        لا يوجد وسيط بسحب معتمد لهذه الرحلة بعد الموافقة في مركز الموافقات.
+                        لا يوجد وسيط بسحب معتمد وغير مدفوع بعد الموافقة في مركز الموافقات.
+                      </p>
+                    )}
+                    {formData.recipient_mode === "استرداد" && !recipientSearchList.length && (
+                      <p className="text-xs text-amber-700 text-right mt-1">
+                        لا يوجد استرداد بطريقة «سائق آخر» معتمد ولم يُسدَّد بعد.
                       </p>
                     )}
                   </>
                 ) : (
                   <p className="text-xs text-gray-400 text-right">اختر استرداد أو عمولة وسيط أولاً</p>
                 )}
+              </ModalField>
+
+              <ModalField label="صورة التحويل">
+                <label className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-gray-500 hover:bg-gray-50 transition-colors ${isSubmitting ? "opacity-50 pointer-events-none" : ""}`}>
+                  <Upload className="w-4 h-4 text-gray-400" />
+                  <span>{formData.transfer_image ? formData.transfer_image.name : "اختر الملف"}</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept="image/*"
+                    disabled={isSubmitting}
+                    onChange={(e) => set("transfer_image", e.target.files?.[0] ?? null)}
+                  />
+                </label>
               </ModalField>
             </div>
           )}

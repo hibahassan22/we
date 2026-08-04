@@ -8,7 +8,7 @@ import { fetchBrokers } from "../services/brokerService.js";
 import { NATIONALITY_OPTIONS } from "../services/cityService.js";
 import AddClientModal from "./clients/AddClientModal";
 import BrokerFormModal from "./brokers/BrokerFormModal.jsx";
-import { buildTripCreatePayload } from "../lib/tripFormUtils.js";
+import { buildTripCreatePayload, mapOperationDays } from "../lib/tripFormUtils.js";
 import {
   sanitizePhoneInputFiveStart,
   validatePhoneTenDigitsFiveStart,
@@ -733,119 +733,165 @@ function CopyScheduleModal({ onClose }) {
   );
 }
 
-// ── Modal 3: إضافة راكب ───────────────────────────────────────────
-function AddPassengerModal({ onClose, activeDays }) {
-  const [riderType,    setRiderType]    = useState("");
-  const [riderClass,   setRiderClass]   = useState("");
-  const [useMap,       setUseMap]       = useState(true);
-  const [sameTime,     setSameTime]     = useState(true);
-  const [localDays,    setLocalDays]    = useState(activeDays || ["sat","sun","mon"]);
-  const [departTime,   setDepartTime]   = useState("");
-  const [returnTime,   setReturnTime]   = useState("");
-  const [note,         setNote]         = useState("");
-  const [showException,setShowException]= useState(false);
+// ── Modal 3: إضافة راكب إضافي ─────────────────────────────────────
+function AddPassengerModal({
+  onClose,
+  onConfirm,
+  activeDays,
+  direction,
+  defaultDepartTime,
+  defaultReturnTime,
+  fromCoords,
+  toCoords,
+  customers,
+  customersLoading,
+  customersError,
+  canAddClient,
+  onAddClient,
+}) {
+  const [customerId, setCustomerId] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [nationality, setNationality] = useState("سعودي");
+  const [gender, setGender] = useState("ذكر");
+  const [localDays, setLocalDays] = useState(activeDays || []);
+  const [departTime, setDepartTime] = useState(defaultDepartTime || "");
+  const [returnTime, setReturnTime] = useState(defaultReturnTime || "");
+  const [note, setNote] = useState("");
+  const [formError, setFormError] = useState("");
 
-  const toggleDay = d => setLocalDays(p => p.includes(d) ? p.filter(x => x !== d) : [...p, d]);
+  const toggleDay = (d) => setLocalDays((p) => (p.includes(d) ? p.filter((x) => x !== d) : [...p, d]));
+
+  const handleCustomerSelect = (id) => {
+    setCustomerId(id);
+    const c = customers.find((x) => String(x.id) === String(id));
+    if (c) {
+      setFullName(c.name ?? c.full_name ?? "");
+      setNationality(c.nationality ?? "سعودي");
+      setGender(
+        c.gender === "أنثى" || c.gender === "female"
+          ? "أنثى"
+          : c.gender === "طفل"
+            ? "طفل"
+            : "ذكر",
+      );
+    }
+  };
+
+  const handleConfirm = () => {
+    if (!customerId) {
+      setFormError("اختر العميل (الراكب) من القائمة");
+      return;
+    }
+    if (!fullName.trim()) {
+      setFormError("اسم الراكب مطلوب");
+      return;
+    }
+    const dayIds = localDays.length ? localDays : activeDays;
+    onConfirm({
+      id: `extra-${Date.now()}`,
+      customerId,
+      fullName: fullName.trim(),
+      nationality,
+      gender,
+      operationDays: mapOperationDays(dayIds),
+      fromCoords,
+      toCoords,
+      departureTime: departTime || defaultDepartTime,
+      returnTime: direction === "both" ? (returnTime || defaultReturnTime) : null,
+      notes: note,
+    });
+  };
 
   return (
-    <>
-      <Modal
-        title="إضافة راكب"
-        sub="قم بإدخال بيانات الراكب بالكامل"
-        onClose={onClose}
-        footer={
-          <div className="flex gap-3">
-            <button
-              onClick={() => setShowException(true)}
-              className="flex-1 border border-[#c9a84c] text-[#c9a84c] text-sm font-medium py-2.5 rounded-xl hover:bg-amber-50 transition-colors"
-            >
-              إضافة الاستثناء
-            </button>
-            <button
-              onClick={onClose}
-              className="flex-1 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
-            >
-              إضافة راكب
-            </button>
-          </div>
-        }
-      >
-        {/* نوع الراكب + التصنيف */}
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="التصنيف">
-            <Sel value={riderClass} onChange={e => setRiderClass(e.target.value)} placeholder="اختر التصنيف">
-              <option value="موظف">موظف</option>
-              <option value="طالب">طالب</option>
-            </Sel>
-          </Field>
-          <Field label="نوع الراكب">
-            <Sel value={riderType} onChange={e => setRiderType(e.target.value)} placeholder="اختر النوع">
-              <option value="ذكر">ذكر</option>
-              <option value="أنثى">أنثى</option>
-              <option value="طفل">طفل</option>
-            </Sel>
-          </Field>
-        </div>
-
-        {/* Toggles */}
-        <Toggle on={useMap} onToggle={() => setUseMap(v => !v)} label="تحديد الموقع من الخريطة" sub="حد الموقع من خريطة جوجل" />
-        <Toggle on={sameTime} onToggle={() => setSameTime(v => !v)} label="استخدام نمط موحد لجميع الأيام" sub="نفس التوقيت لكل أيام الأسبوع" />
-
-        {/* Days */}
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-gray-600 text-right">أيام التشغيل *</p>
-          <div className="flex gap-1.5 flex-wrap justify-end">
-            {DAYS.map(d => (
-              <button key={d.id} onClick={() => toggleDay(d.id)}
-                className={`flex flex-col items-center justify-center w-11 h-11 rounded-xl text-xs font-bold border transition-all ${localDays.includes(d.id) ? "bg-[#c9a84c] border-[#c9a84c] text-white" : "bg-white border-gray-200 text-gray-600 hover:border-[#c9a84c]"}`}>
-                <span className="text-sm">{d.short}</span>
-                <span className="text-[9px]">{d.label}</span>
-              </button>
+    <Modal
+      title="إضافة راكب"
+      sub="اختر عميلاً وأكمل بيانات الراكب الإضافي"
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={handleConfirm}
+          className="w-full bg-[#c9a84c] hover:bg-[#b8973d] text-white text-sm font-semibold py-3 rounded-xl transition-colors"
+        >
+          إضافة راكب
+        </button>
+      }
+    >
+      {formError && (
+        <p className="text-xs text-red-600 text-right">{formError}</p>
+      )}
+      <Field label="العميل (راكب إضافي) *">
+        <CustomerSearchSelect
+          customers={customers}
+          value={customerId}
+          onChange={handleCustomerSelect}
+          loading={customersLoading}
+          disabled={customersLoading}
+          canAddClient={canAddClient}
+          onAddClient={onAddClient}
+        />
+        {customersError && (
+          <p className="text-[11px] text-red-600 text-right mt-1">{customersError}</p>
+        )}
+      </Field>
+      <Field label="الاسم">
+        <Input placeholder="ادخل الاسم" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="الجنسية">
+          <Sel value={nationality} onChange={(e) => setNationality(e.target.value)}>
+            {NATIONALITY_OPTIONS.map((n) => (
+              <option key={n} value={n}>{n}</option>
             ))}
-          </div>
-        </div>
+          </Sel>
+        </Field>
+        <Field label="الجنس">
+          <Sel value={gender} onChange={(e) => setGender(e.target.value)}>
+            <option value="ذكر">ذكر</option>
+            <option value="أنثى">أنثى</option>
+            <option value="طفل">طفل</option>
+          </Sel>
+        </Field>
+      </div>
 
-        {/* Route */}
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="نقطة الوصول *">
-            <div className="relative">
-              <input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-xs focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300" />
-              <PinIcon />
-            </div>
-          </Field>
-          <Field label="نقطة الانطلاق *">
-            <div className="relative">
-              <input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-xs focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300" />
-              <PinIcon />
-            </div>
-          </Field>
+      <div className="space-y-2">
+        <p className="text-xs font-semibold text-gray-600 text-right">أيام التشغيل *</p>
+        <div className="flex gap-1.5 flex-wrap justify-end">
+          {DAYS.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => toggleDay(d.id)}
+              className={`flex flex-col items-center justify-center w-11 h-11 rounded-xl text-xs font-bold border transition-all ${localDays.includes(d.id) ? "bg-[#c9a84c] border-[#c9a84c] text-white" : "bg-white border-gray-200 text-gray-600 hover:border-[#c9a84c]"}`}
+            >
+              <span className="text-sm">{d.short}</span>
+              <span className="text-[9px]">{d.label}</span>
+            </button>
+          ))}
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="مكان الانطلاق"><Input placeholder="ادخل نقطة الانطلاق" /></Field>
-          <Field label="مكان الوصول"><Input placeholder="ادخل نقطة الوصول" /></Field>
-        </div>
+      </div>
 
-        {/* Times */}
-        <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="وقت الانطلاق">
+          <TimeInput value={departTime} onChange={setDepartTime} />
+        </Field>
+        {direction === "both" && (
           <Field label="وقت العودة">
             <TimeInput value={returnTime} onChange={setReturnTime} />
           </Field>
-          <Field label="وقت الانطلاق">
-            <TimeInput value={departTime} onChange={setDepartTime} />
-          </Field>
-        </div>
+        )}
+      </div>
 
-        {/* Notes */}
-        <Field label="إضافة ملاحظة">
-          <textarea rows="3" value={note} onChange={e => setNote(e.target.value)}
-            placeholder="ادخل اي ملاحظات اضافية"
-            className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right resize-none placeholder-gray-300" />
-        </Field>
-      </Modal>
-
-      {/* nested exception modal */}
-      {showException && <ExceptionModal onClose={() => setShowException(false)} />}
-    </>
+      <Field label="ملاحظة">
+        <textarea
+          rows="2"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="ملاحظات الراكب"
+          className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right resize-none placeholder-gray-300"
+        />
+      </Field>
+    </Modal>
   );
 }
 
@@ -1122,21 +1168,16 @@ function PassengerCard({ idx, activeDays, useMap, onToggleUseMap, sameTime, onTo
 }
 
 // ── Extra passenger row (collapsed) ───────────────────────────────
-function PassengerRow({ idx, onRemove }) {
+function PassengerRow({ passenger, idx, onRemove }) {
   return (
     <div className="flex items-center justify-between bg-[#faf7f0] border border-gray-100 rounded-xl px-4 py-3">
-      <div className="flex items-center gap-2">
-        <button onClick={onRemove} className="text-xs text-red-500 hover:underline flex items-center gap-1">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-          حذف
-        </button>
-        <button className="text-xs text-gray-500 hover:text-[#c9a84c] flex items-center gap-1 transition-colors">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-          تعديل
-        </button>
-      </div>
+      <button type="button" onClick={onRemove} className="text-xs text-red-500 hover:underline flex items-center gap-1">
+        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+        حذف
+      </button>
       <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
-        راكب {idx + 1}
+        <span className="text-gray-400 text-xs">#{passenger.customerId}</span>
+        {passenger.fullName || `راكب ${idx + 2}`}
         <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
       </div>
     </div>
@@ -1341,6 +1382,17 @@ export default function NewTripFormPage() {
       setSubmitError("اختر العميل (الراكب الأساسي) من القائمة");
       return;
     }
+    if (passengers === "group") {
+      const extraIds = additionalPassengers.map((p) => String(p.customerId));
+      if (extraIds.includes(String(customerId))) {
+        setSubmitError("الراكب الأساسي موجود أيضاً ضمن الركاب الإضافيين");
+        return;
+      }
+      if (new Set(extraIds).size !== extraIds.length) {
+        setSubmitError("لا يمكن إضافة نفس العميل أكثر من مرة كراكب إضافي");
+        return;
+      }
+    }
     if (!phoneValidation.valid) {
       setSubmitError(phoneValidation.message || "أدخل رقم هاتف سعودي صحيح (10 أرقام)");
       return;
@@ -1406,6 +1458,7 @@ export default function NewTripFormPage() {
         accountNumber,
         ourCommission,
         brokerId,
+        extraPassengers: additionalPassengers,
       });
 
       await createTripWithoutDriver(payload);
@@ -1440,11 +1493,20 @@ export default function NewTripFormPage() {
   // جماعي + مسارات مختلفة + ذهاب وعودة → per-passenger section
   const isGroupMulti = isGroup && routeType === "multi" && direction === "both";
 
-  // extra passengers list
-  const [extraPassengers, setExtraPassengers] = useState([2]);
+  // راكبون إضافيون (جماعي)
+  const [additionalPassengers, setAdditionalPassengers] = useState([]);
   const [showAddPassenger, setShowAddPassenger] = useState(false);
-  const addPassenger = () => setShowAddPassenger(true);
-  const removePassenger = (i) => setExtraPassengers(p => p.filter((_, idx) => idx !== i));
+  const addExtraPassenger = (passenger) => {
+    setAdditionalPassengers((prev) => [...prev, passenger]);
+    setShowAddPassenger(false);
+  };
+  const removeExtraPassenger = (id) => {
+    setAdditionalPassengers((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  useEffect(() => {
+    if (passengers !== "group") setAdditionalPassengers([]);
+  }, [passengers]);
 
   return (
     <div className="w-full space-y-4" dir="rtl">
@@ -1581,7 +1643,7 @@ export default function NewTripFormPage() {
           <div className="space-y-4">
             {/* Add passenger button */}
             <div className="flex justify-start">
-              <button onClick={addPassenger} className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors">
+              <button type="button" onClick={() => setShowAddPassenger(true)} className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
                 إضافة راكب
               </button>
@@ -1599,8 +1661,13 @@ export default function NewTripFormPage() {
             />
 
             {/* Extra passengers (collapsed rows) */}
-            {extraPassengers.map((num, i) => (
-              <PassengerRow key={i} idx={num - 1} onRemove={() => removePassenger(i)} />
+            {additionalPassengers.map((p, i) => (
+              <PassengerRow
+                key={p.id}
+                passenger={p}
+                idx={i}
+                onRemove={() => removeExtraPassenger(p.id)}
+              />
             ))}
           </div>
         </Section>
@@ -1634,6 +1701,29 @@ export default function NewTripFormPage() {
                   {["2","3","4","5","6","7","8","9","10"].map(n => <option key={n} value={n}>{n}</option>)}
                 </Sel>
               </Field>
+            )}
+            {isGroup && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddPassenger(true)}
+                    className="flex items-center gap-1.5 border border-[#c9a84c] text-[#c9a84c] text-xs font-medium px-3 py-2 rounded-xl hover:bg-amber-50 transition-colors"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+                    إضافة راكب إضافي
+                  </button>
+                  <p className="text-xs text-gray-500">راكبون إضافيون ({additionalPassengers.length})</p>
+                </div>
+                {additionalPassengers.map((p, i) => (
+                  <PassengerRow
+                    key={p.id}
+                    passenger={p}
+                    idx={i}
+                    onRemove={() => removeExtraPassenger(p.id)}
+                  />
+                ))}
+              </div>
             )}
             <div className="grid grid-cols-2 gap-3">
               <Field label="الهاتف *">
@@ -1811,10 +1901,18 @@ export default function NewTripFormPage() {
       {showAddPassenger && (
         <AddPassengerModal
           activeDays={activeDays}
-          onClose={() => {
-            setShowAddPassenger(false);
-            setExtraPassengers(p => [...p, p.length + 2]);
-          }}
+          direction={direction}
+          defaultDepartTime={departureTime}
+          defaultReturnTime={returnTime}
+          fromCoords={fromCoords}
+          toCoords={toCoords}
+          customers={customers}
+          customersLoading={customersLoading}
+          customersError={customersError}
+          canAddClient={canAddClient}
+          onAddClient={() => setShowAddClient(true)}
+          onClose={() => setShowAddPassenger(false)}
+          onConfirm={addExtraPassenger}
         />
       )}
 
