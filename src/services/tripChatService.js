@@ -227,7 +227,7 @@ export function normalizeTripChatListRow(item) {
   const tripId = normalizeTripId(item.trip_id ?? item.tripId ?? "");
   const lastRaw = item.last_message ?? item.lastMessage ?? item.message ?? null;
   const lastMessage = typeof lastRaw === "object" && lastRaw !== null
-    ? lastRaw
+    ? (normalizeChatMessage(lastRaw) ?? lastRaw)
     : { message: String(lastRaw ?? ""), type: "message" };
 
   const createdAt = lastMessage.created_at ?? lastMessage.createdAt
@@ -243,8 +243,12 @@ export function normalizeTripChatListRow(item) {
 
   return {
     tripId,
-    senderId: String(lastMessage.sender_id ?? lastMessage.senderId ?? item.sender_id ?? item.senderId ?? ""),
-    receiverId: String(lastMessage.receiver_id ?? lastMessage.receiverId ?? item.receiver_id ?? item.receiverId ?? ""),
+    senderId: normalizeTripChatApiId(
+      lastMessage.sender_id ?? lastMessage.senderId ?? item.sender_id ?? item.senderId ?? "",
+    ),
+    receiverId: normalizeTripChatApiId(
+      lastMessage.receiver_id ?? lastMessage.receiverId ?? item.receiver_id ?? item.receiverId ?? "",
+    ),
     senderName: lastMessage.sender_name ?? lastMessage.senderName ?? item.sender_name ?? item.senderName ?? "",
     lastMessage,
     createdAt,
@@ -295,11 +299,13 @@ export function upsertTripChatListFromMessage(rows, incoming, {
   return [row, ...list];
 }
 
-/** يستخرج رسائل الرحلة من جسم الاستجابة (messages أو data) */
+/** يستخرج رسائل الرحلة من جسم الاستجابة (messages أو data) — بدون بادئة user_ */
 export function parseTripChatMessagesResponse(json, tripId) {
   const expectedTripId = normalizeTripId(tripId);
   const raw = json?.messages ?? json?.data?.messages ?? json?.data ?? [];
-  const list = Array.isArray(raw) ? raw : [];
+  const list = (Array.isArray(raw) ? raw : [])
+    .map((m) => normalizeChatMessage(m) ?? m)
+    .filter(Boolean);
   if (!expectedTripId) return list;
   return list.filter((m) => {
     const tid = m?.trip_id ?? m?.tripId;
@@ -404,10 +410,7 @@ export async function fetchTripChatMessages(tripId, signal) {
     signal,
   });
   const json = await parseJsonResponse(res);
-  const messages = parseTripChatMessagesResponse(json, normalizedId).map((m) => {
-    const norm = normalizeChatMessage(m);
-    return norm ?? m;
-  });
+  const messages = parseTripChatMessagesResponse(json, normalizedId);
   logTripChat("messages.response", {
     status: res.status,
     ok: res.ok,

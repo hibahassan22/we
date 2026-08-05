@@ -1,12 +1,13 @@
 import { getCurrentSale } from "../services/authService.js";
 
-/** يزيل بادئة user_ عن معرّفات شات الرحلة قبل الإرسال للـ API */
+/** يزيل بادئة user_ — المعرّفات تُستخدم/تُرسل كما في قاعدة البيانات بدون Prefix */
 export function stripTripChatUserPrefix(id) {
   const s = String(id ?? "").trim();
   if (!s) return "";
   return s.replace(/^user_/i, "");
 }
 
+/** ID خام للشات: بدون user_ أو أي تعديل آخر */
 export function normalizeTripChatApiId(id) {
   return stripTripChatUserPrefix(id);
 }
