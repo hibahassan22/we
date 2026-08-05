@@ -13,13 +13,11 @@ export function normalizeTripChatApiId(id) {
 }
 
 /**
- * معرّف لقناة Pusher: دائماً بالشكل user_{id}
- * مثال: 2 → user_2 ، user_5 → user_5
+ * معرّف لقناة Pusher: بدون بادئة user_
+ * مثال: user_2 → 2 ، abcldpjemg00 → abcldpjemg00
  */
 export function toTripChannelUserId(id) {
-  const raw = stripTripChatUserPrefix(id);
-  if (!raw) return "";
-  return `user_${raw}`;
+  return stripTripChatUserPrefix(id);
 }
 
 /** كل المعرفات المحتملة لموظف/مبيعات في شات الرحلة */

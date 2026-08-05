@@ -18,8 +18,8 @@ export function getPusher() {
 
 /**
  * trip.{trip_id}.{min_user_id}.{max_user_id}
- * مثال: trip.10.user_2.user_5
- * المعرّفات تُرتَّب أبجدياً بعد توحيدها إلى user_{id}
+ * مثال: trip.331.abcldpjemg00.pmutIUFWxbWMhnekgPWju9LjPtz1
+ * المعرّفات بدون بادئة user_، مرتّبة أبجدياً
  */
 export function buildTripChannelName(tripId, userIdA, userIdB) {
   const tid = String(tripId ?? "").trim();
