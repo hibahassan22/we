@@ -469,12 +469,28 @@ export async function sendTripChatMessage({
 
   const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
 
+  const payload = {
+    trip_id: String(tripId),
+    sender_id: fromId,
+    receiver_id: toId,
+    message: text || (hasAudio ? "تسجيل صوت" : "مرفق"),
+    type: msgType,
+  };
+
+  // تشخيص: لو هنا بدون user_ والـ Network فيه user_ → فيه تعديل خارج هذه الدالة
+  console.log("[trip-chat/send] before fetch", {
+    rawSenderId: senderId,
+    rawReceiverId: receiverId,
+    ...payload,
+  });
+  logTripChat("send.payload", payload);
+
   const fd = new FormData();
-  fd.append("trip_id", String(tripId));
-  fd.append("sender_id", fromId);
-  fd.append("receiver_id", toId);
-  fd.append("message", text || (hasAudio ? "تسجيل صوت" : "مرفق"));
-  fd.append("type", msgType);
+  fd.append("trip_id", payload.trip_id);
+  fd.append("sender_id", payload.sender_id);
+  fd.append("receiver_id", payload.receiver_id);
+  fd.append("message", payload.message);
+  fd.append("type", payload.type);
   prepared.forEach((file, i) => {
     const name = isAudioFile(file) ? audioUploadFileName(file, i) : (file?.name || `file-${i + 1}`);
     fd.append("attachments[]", file, name);
