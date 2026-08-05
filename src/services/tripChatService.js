@@ -481,6 +481,76 @@ export async function sendTripChatMessage({
   return parseJsonResponse(res);
 }
 
+async function postTripChatForm(path, fields) {
+  const fd = new FormData();
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value != null && value !== "") fd.append(key, String(value));
+  });
+  const res = await fetch(`${API_BASE}/${path}`, {
+    method: "POST",
+    headers: await tripChatAuthHeaders(),
+    credentials: "same-origin",
+    body: fd,
+  });
+  return parseJsonResponse(res);
+}
+
+/**
+ * POST /api/trip-chat/mark-as-delivered
+ * body: trip_id, receiver_id
+ */
+export async function markTripChatAsDelivered({ tripId, receiverId }) {
+  const tid = String(tripId ?? "").trim();
+  const rid = String(receiverId ?? "").trim();
+  if (!tid || !rid) return null;
+  try {
+    return await postTripChatForm("trip-chat/mark-as-delivered", {
+      trip_id: tid,
+      receiver_id: rid,
+    });
+  } catch (err) {
+    logTripChat("mark-delivered.error", { tripId: tid, message: err.message });
+    return null;
+  }
+}
+
+/**
+ * POST /api/trip-chat/mark-as-read
+ * body: trip_id, sender_id, receiver_id
+ */
+export async function markTripChatAsRead({ tripId, senderId, receiverId }) {
+  const tid = String(tripId ?? "").trim();
+  const sid = String(senderId ?? "").trim();
+  const rid = String(receiverId ?? "").trim();
+  if (!tid || !sid || !rid) return null;
+  try {
+    return await postTripChatForm("trip-chat/mark-as-read", {
+      trip_id: tid,
+      sender_id: sid,
+      receiver_id: rid,
+    });
+  } catch (err) {
+    logTripChat("mark-read.error", { tripId: tid, message: err.message });
+    return null;
+  }
+}
+
+/** رسالة وصلت للمستقبل (علامتا صح رمادية) */
+export function isTripMessageDelivered(m) {
+  if (!m) return false;
+  const flag = m.is_delivered ?? m.delivered;
+  if (flag === true || flag === 1 || flag === "1") return true;
+  return Boolean(m.delivered_at);
+}
+
+/** رسالة مقروءة (علامتا صح زرقاء) */
+export function isTripMessageRead(m) {
+  if (!m) return false;
+  const status = String(m?.status ?? "").toLowerCase();
+  const flag = m?.is_read ?? m?.read ?? m?.seen ?? m?.read_at ?? m?.seen_at ?? null;
+  return Boolean(flag) || status === "read" || status === "seen";
+}
+
 /** معرفات السائق فقط (لتصفية الرسائل — بدون دمج كل المشاركين) */
 export function tripDriverSideIds(thread, resolve = () => null) {
   const ids = new Set();

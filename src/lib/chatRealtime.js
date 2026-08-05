@@ -20,6 +20,11 @@ export function normalizeChatMessage(payload) {
     attachments: Array.isArray(attachments) ? attachments : (attachments ? [attachments] : []),
     created_at: payload.created_at ?? payload.createdAt ?? new Date().toISOString(),
     updated_at: payload.updated_at ?? payload.updatedAt ?? null,
+    is_read: payload.is_read ?? payload.read ?? false,
+    read_at: payload.read_at ?? payload.readAt ?? null,
+    is_delivered: payload.is_delivered ?? payload.delivered ?? false,
+    delivered_at: payload.delivered_at ?? payload.deliveredAt ?? null,
+    amount: payload.amount ?? payload.payment_amount ?? null,
   };
 }
 

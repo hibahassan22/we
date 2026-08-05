@@ -20,11 +20,14 @@ import {
   humanThreadLabel,
   tripMessageMatchesThread,
   enrichConversationThreads,
+  markTripChatAsDelivered,
+  markTripChatAsRead,
+  isTripMessageRead,
+  isTripMessageDelivered,
 } from "../services/tripChatService.js";
 import { fetchTripDetailsById } from "../services/tripService.js";
 import {
   parseLocationMessage,
-  isMessageRead,
   fetchAllDrivers,
   getDriverChatUserId,
 } from "../services/driverSaleChatService.js";
@@ -240,7 +243,11 @@ export default function TripChatModal({
     useCallback((msg) => {
       setMessages((prev) => appendUniqueMessage(prev, msg));
       onActivity?.();
-    }, [onActivity]),
+      const me = String(chatSenderId || myId || "").trim();
+      if (me && String(msg.receiver_id) === me) {
+        markTripChatAsDelivered({ tripId, receiverId: me });
+      }
+    }, [onActivity, chatSenderId, myId, tripId]),
     active && Boolean(tripId),
   );
 
@@ -405,7 +412,7 @@ export default function TripChatModal({
     });
   }, [messages, conversationThreads, tripId, myId, chatSenderId, unreadTick]);
 
-  const markSelectedThreadRead = useCallback(() => {
+  const markSelectedThreadRead = useCallback(async () => {
     if (!tripId || !selectedDriverId) return;
     const threadMsgs = messages.filter((m) => matchesSelectedThread(m, selectedDriverId));
     const latest = threadMsgs.reduce((max, m) => {
@@ -413,7 +420,46 @@ export default function TripChatModal({
       return t > max ? t : max;
     }, Date.now());
     markTripThreadRead(tripId, selectedDriverId, latest);
-  }, [tripId, selectedDriverId, messages, matchesSelectedThread]);
+
+    const me = String(chatSenderId || myId || "").trim();
+    const partner = String(
+      selectedThread?.partnerChatId
+      || selectedThread?.partnerId
+      || "",
+    ).trim();
+    if (!me) return;
+
+    await markTripChatAsDelivered({ tripId, receiverId: me });
+    if (partner) {
+      await markTripChatAsRead({
+        tripId,
+        senderId: partner,
+        receiverId: me,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    setMessages((prev) => prev.map((m) => {
+      if (!matchesSelectedThread(m, selectedDriverId)) return m;
+      const fromPartner = partner && String(m.sender_id) === partner;
+      const toMe = String(m.receiver_id) === me;
+      if (!fromPartner && !toMe) return m;
+      return {
+        ...m,
+        is_delivered: true,
+        delivered_at: m.delivered_at || nowIso,
+        ...(fromPartner ? { is_read: true, read_at: m.read_at || nowIso } : {}),
+      };
+    }));
+  }, [
+    tripId,
+    selectedDriverId,
+    messages,
+    matchesSelectedThread,
+    chatSenderId,
+    myId,
+    selectedThread,
+  ]);
 
   useEffect(() => {
     if (!active || !selectedDriverId) return;
@@ -963,7 +1009,8 @@ export default function TripChatModal({
                     const audios = tripMessageAudios(m);
                     const displayText = tripChatDisplayText(m.message);
                     const location = parseLocationMessage(m.message);
-                    const read = isMessageRead(m);
+                    const read = isTripMessageRead(m);
+                    const delivered = isTripMessageDelivered(m);
 
                     return (
                       <div key={m.id}>
@@ -1045,6 +1092,11 @@ export default function TripChatModal({
                               {isOutgoing && (
                                 read ? (
                                   <svg className="w-3.5 h-3.5 text-[#53bdeb]" viewBox="0 0 16 15" fill="currentColor" title="تمت القراءة">
+                                    <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
+                                    <path d="M0.5 3.316l-.478-.372a.365.365 0 0 0-.51.063L4.156 9.88a.32.32 0 0 1-.484.033L1.01 6.7a.366.366 0 0 0-.515.006l-.423.433a.364.364 0 0 0 .006.514l3.258 3.185a.32.32 0 0 0 .484-.033l6.272-8.048a.365.365 0 0 0-.063-.51z" />
+                                  </svg>
+                                ) : delivered ? (
+                                  <svg className="w-3.5 h-3.5 text-gray-500" viewBox="0 0 16 15" fill="currentColor" title="تم التسليم">
                                     <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
                                     <path d="M0.5 3.316l-.478-.372a.365.365 0 0 0-.51.063L4.156 9.88a.32.32 0 0 1-.484.033L1.01 6.7a.366.366 0 0 0-.515.006l-.423.433a.364.364 0 0 0 .006.514l3.258 3.185a.32.32 0 0 0 .484-.033l6.272-8.048a.365.365 0 0 0-.063-.51z" />
                                   </svg>
