@@ -477,8 +477,8 @@ export async function sendTripChatMessage({
     type: msgType,
   };
 
-  // تشخيص: لو هنا بدون user_ والـ Network فيه user_ → فيه تعديل خارج هذه الدالة
-  console.log("[trip-chat/send] before fetch", {
+  // تشخيص ظاهر في Console حتى لو الفلتر يخفي log العادي
+  console.warn("[trip-chat/send] before fetch", {
     rawSenderId: senderId,
     rawReceiverId: receiverId,
     ...payload,
