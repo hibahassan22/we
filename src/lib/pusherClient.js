@@ -1,4 +1,5 @@
 import Pusher from "pusher-js";
+import { normalizeTripChatApiId } from "./chatIdentity.js";
 
 const PUSHER_KEY = import.meta.env.VITE_PUSHER_APP_KEY || "c06bd8ecf9bbd62e3963";
 const PUSHER_CLUSTER = import.meta.env.VITE_PUSHER_CLUSTER || "ap1";
@@ -25,7 +26,10 @@ export function buildTripChannelName(tripId) {
  * IDs are sorted ascending alphabetically before building the channel name.
  */
 export function buildDriverSaleChannelName(senderId, receiverId) {
-  const [a, b] = [String(senderId), String(receiverId)].sort();
+  const [a, b] = [
+    normalizeTripChatApiId(senderId),
+    normalizeTripChatApiId(receiverId),
+  ].sort();
   return `driver-sale.${a}.${b}`;
 }
 
