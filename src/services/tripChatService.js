@@ -469,6 +469,10 @@ export async function sendTripChatMessage({
 
   const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
 
+  console.log("BEFORE API:", fromId);
+  console.log("BEFORE API raw senderId:", senderId);
+  console.log("BEFORE API raw receiverId:", receiverId);
+
   const payload = {
     trip_id: String(tripId),
     sender_id: fromId,
@@ -477,6 +481,7 @@ export async function sendTripChatMessage({
     type: msgType,
   };
 
+  console.log("PAYLOAD:", payload);
   logTripChat("send.payload", payload);
 
   const fd = new FormData();
@@ -489,6 +494,10 @@ export async function sendTripChatMessage({
     const name = isAudioFile(file) ? audioUploadFileName(file, i) : (file?.name || `file-${i + 1}`);
     fd.append("attachments[]", file, name);
   });
+
+  // تأكيد نهائي: القيم اللي هتتبعت فعلياً في FormData
+  console.log("FORM DATA sender_id:", fd.get("sender_id"));
+  console.log("FORM DATA receiver_id:", fd.get("receiver_id"));
 
   const res = await fetch(`${API_BASE}/trip-chat/send`, {
     method: "POST",
