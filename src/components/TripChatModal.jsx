@@ -44,6 +44,7 @@ import {
   collectStaffChatIds,
   getTripChatSenderId,
   isStaffChatId,
+  normalizeTripChatApiId,
 } from "../lib/chatIdentity.js";
 import { getCurrentSale } from "../services/authService.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
@@ -244,7 +245,7 @@ export default function TripChatModal({
       setMessages((prev) => appendUniqueMessage(prev, msg));
       onActivity?.();
       const me = String(chatSenderId || myId || "").trim();
-      if (me && String(msg.receiver_id) === me) {
+      if (me && normalizeTripChatApiId(msg.receiver_id) === normalizeTripChatApiId(me)) {
         markTripChatAsDelivered({ tripId, receiverId: me });
       }
     }, [onActivity, chatSenderId, myId, tripId]),
@@ -422,11 +423,11 @@ export default function TripChatModal({
     markTripThreadRead(tripId, selectedDriverId, latest);
 
     const me = String(chatSenderId || myId || "").trim();
-    const partner = String(
+    const partner = normalizeTripChatApiId(
       selectedThread?.partnerChatId
       || selectedThread?.partnerId
       || "",
-    ).trim();
+    );
     if (!me) return;
 
     await markTripChatAsDelivered({ tripId, receiverId: me });
@@ -441,8 +442,8 @@ export default function TripChatModal({
     const nowIso = new Date().toISOString();
     setMessages((prev) => prev.map((m) => {
       if (!matchesSelectedThread(m, selectedDriverId)) return m;
-      const fromPartner = partner && String(m.sender_id) === partner;
-      const toMe = String(m.receiver_id) === me;
+      const fromPartner = partner && normalizeTripChatApiId(m.sender_id) === partner;
+      const toMe = normalizeTripChatApiId(m.receiver_id) === normalizeTripChatApiId(me);
       if (!fromPartner && !toMe) return m;
       return {
         ...m,

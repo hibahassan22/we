@@ -3,7 +3,7 @@ import { getDriverChatUserId, fetchAllDrivers } from "./driverSaleChatService.js
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { resolveChatMessageType } from "../lib/chatMessageType.js";
 import { normalizeChatMessage } from "../lib/chatRealtime.js";
-import { collectStaffChatIds } from "../lib/chatIdentity.js";
+import { collectStaffChatIds, normalizeTripChatApiId } from "../lib/chatIdentity.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
 import {
   isAudioFile,
@@ -452,7 +452,7 @@ export async function sendTripChatMessage({
   const text = String(message ?? "").replace(/\u200b/g, "").trim()
     || (hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : prepared.length ? "مرفق" : "");
 
-  const toId = String(uploadReceiverId || receiverId || "").trim();
+  const toId = normalizeTripChatApiId(uploadReceiverId || receiverId || "");
   if (!tripId || !senderId || !toId) {
     throw new Error("بيانات الإرسال ناقصة");
   }
@@ -464,7 +464,7 @@ export async function sendTripChatMessage({
 
   const fd = new FormData();
   fd.append("trip_id", String(tripId));
-  fd.append("sender_id", String(senderId));
+  fd.append("sender_id", normalizeTripChatApiId(senderId));
   fd.append("receiver_id", toId);
   fd.append("message", text || (hasAudio ? "تسجيل صوت" : "مرفق"));
   fd.append("type", msgType);
@@ -483,8 +483,12 @@ export async function sendTripChatMessage({
 
 async function postTripChatForm(path, fields) {
   const fd = new FormData();
+  const idFields = new Set(["trip_id", "sender_id", "receiver_id"]);
   Object.entries(fields).forEach(([key, value]) => {
-    if (value != null && value !== "") fd.append(key, String(value));
+    if (value == null || value === "") return;
+    const raw = idFields.has(key) ? normalizeTripChatApiId(value) : String(value);
+    if (!raw) return;
+    fd.append(key, raw);
   });
   const res = await fetch(`${API_BASE}/${path}`, {
     method: "POST",
@@ -501,7 +505,7 @@ async function postTripChatForm(path, fields) {
  */
 export async function markTripChatAsDelivered({ tripId, receiverId }) {
   const tid = String(tripId ?? "").trim();
-  const rid = String(receiverId ?? "").trim();
+  const rid = normalizeTripChatApiId(receiverId);
   if (!tid || !rid) return null;
   try {
     return await postTripChatForm("trip-chat/mark-as-delivered", {
@@ -520,8 +524,8 @@ export async function markTripChatAsDelivered({ tripId, receiverId }) {
  */
 export async function markTripChatAsRead({ tripId, senderId, receiverId }) {
   const tid = String(tripId ?? "").trim();
-  const sid = String(senderId ?? "").trim();
-  const rid = String(receiverId ?? "").trim();
+  const sid = normalizeTripChatApiId(senderId);
+  const rid = normalizeTripChatApiId(receiverId);
   if (!tid || !sid || !rid) return null;
   try {
     return await postTripChatForm("trip-chat/mark-as-read", {

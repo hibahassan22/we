@@ -1,11 +1,25 @@
 import { getCurrentSale } from "../services/authService.js";
 
+/** يزيل بادئة user_ عن معرّفات شات الرحلة قبل الإرسال للـ API */
+export function stripTripChatUserPrefix(id) {
+  const s = String(id ?? "").trim();
+  if (!s) return "";
+  return s.replace(/^user_/i, "");
+}
+
+export function normalizeTripChatApiId(id) {
+  return stripTripChatUserPrefix(id);
+}
+
 /** كل المعرفات المحتملة لموظف/مبيعات في شات الرحلة */
 export function collectStaffChatIds({ sale = null, fallbackId = "" } = {}) {
   const ids = new Set();
   const add = (value) => {
     const s = String(value ?? "").trim();
-    if (s) ids.add(s);
+    if (!s) return;
+    ids.add(s);
+    const stripped = stripTripChatUserPrefix(s);
+    if (stripped && stripped !== s) ids.add(stripped);
   };
 
   add(fallbackId);
@@ -26,13 +40,17 @@ export function getTripChatSenderId({ sale = null, fallbackUserId = "" } = {}) {
   const s = sale ?? getCurrentSale();
   if (s) {
     const preferred = s.firebase_uid ?? s.user_id ?? s.uid ?? s.chat_user_id ?? s.id;
-    if (preferred != null && String(preferred).trim()) return String(preferred).trim();
+    if (preferred != null && String(preferred).trim()) {
+      return normalizeTripChatApiId(preferred);
+    }
   }
-  return String(fallbackUserId ?? "").trim();
+  return normalizeTripChatApiId(fallbackUserId);
 }
 
 export function isStaffChatId(id, staffIds) {
   const s = String(id ?? "").trim();
   if (!s) return false;
-  return staffIds.has(s);
+  if (staffIds.has(s)) return true;
+  const stripped = stripTripChatUserPrefix(s);
+  return Boolean(stripped && staffIds.has(stripped));
 }
