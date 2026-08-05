@@ -21,6 +21,8 @@ import {
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
 import { appendUniqueMessage } from "../lib/chatRealtime.js";
 import { useTripChatRealtime, useTripChatListRealtime } from "../hooks/useChatRealtime.js";
+import { getTripChatSenderId } from "../lib/chatIdentity.js";
+import { getCurrentSale } from "../services/authService.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -320,6 +322,10 @@ export default function SupportPage() {
   const canDelete = can(PERMISSIONS.SUPPORT_TICKETS_DELETE);
   const canReadChats = can(PERMISSIONS.SUPPORT_TICKETS_REPLY);
   const myId = user?.uid ?? "";
+  const chatSenderId = useMemo(
+    () => getTripChatSenderId({ sale: getCurrentSale(), fallbackUserId: myId }),
+    [myId],
+  );
 
   const driverMap = useMemo(() => {
     const map = new Map();
@@ -469,7 +475,7 @@ export default function SupportPage() {
     try {
       const res = await sendTripChatMessage({
         tripId: selectedTripId,
-        senderId: myId,
+        senderId: chatSenderId || myId,
         receiverId,
         message: msgText.trim(),
       });
@@ -688,7 +694,7 @@ export default function SupportPage() {
                     <p className="text-center text-gray-400 text-sm py-10">لا توجد رسائل — ابدأ المحادثة</p>
                   ) : (
                     messages.map((msg) => {
-                      const isMe = String(msg.sender_id) === String(myId);
+                      const isMe = String(msg.sender_id) === String(chatSenderId || myId);
                       const displayText = tripChatDisplayText(msg.message);
                       const images = tripMessageImages(msg);
                       return (

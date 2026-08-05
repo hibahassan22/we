@@ -1,5 +1,6 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { resolveChatMessageType } from "../lib/chatMessageType.js";
+import { normalizeTripChatApiId } from "../lib/chatIdentity.js";
 import {
   isAudioFile,
   prepareAudioFileForUpload,
@@ -39,7 +40,7 @@ function normalizePhone(value) {
 /** معرّف السائق المستخدم في محادثات الـ API */
 export function getDriverChatUserId(driver) {
   if (!driver) return "";
-  return String(
+  return normalizeTripChatApiId(
     driver.user_id
     ?? driver.firebase_uid
     ?? driver.uid

@@ -5,6 +5,7 @@ import {
   TRIP_CHAT_EVENT,
   DRIVER_SALE_CHAT_EVENT,
 } from "./pusherClient.js";
+import { normalizeTripChatApiId } from "./chatIdentity.js";
 
 /** Normalize API / Pusher payload into a consistent message shape */
 export function normalizeChatMessage(payload) {
@@ -13,8 +14,8 @@ export function normalizeChatMessage(payload) {
   return {
     id: payload.id,
     trip_id: payload.trip_id ?? payload.tripId ?? null,
-    sender_id: payload.sender_id ?? payload.senderId ?? "",
-    receiver_id: payload.receiver_id ?? payload.receiverId ?? "",
+    sender_id: normalizeTripChatApiId(payload.sender_id ?? payload.senderId ?? ""),
+    receiver_id: normalizeTripChatApiId(payload.receiver_id ?? payload.receiverId ?? ""),
     type: payload.type ?? "message",
     message: payload.message ?? "",
     attachments: Array.isArray(attachments) ? attachments : (attachments ? [attachments] : []),

@@ -404,7 +404,10 @@ export async function fetchTripChatMessages(tripId, signal) {
     signal,
   });
   const json = await parseJsonResponse(res);
-  const messages = parseTripChatMessagesResponse(json, normalizedId);
+  const messages = parseTripChatMessagesResponse(json, normalizedId).map((m) => {
+    const norm = normalizeChatMessage(m);
+    return norm ?? m;
+  });
   logTripChat("messages.response", {
     status: res.status,
     ok: res.ok,
@@ -453,7 +456,8 @@ export async function sendTripChatMessage({
     || (hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : prepared.length ? "مرفق" : "");
 
   const toId = normalizeTripChatApiId(uploadReceiverId || receiverId || "");
-  if (!tripId || !senderId || !toId) {
+  const fromId = normalizeTripChatApiId(senderId);
+  if (!tripId || !fromId || !toId) {
     throw new Error("بيانات الإرسال ناقصة");
   }
   if (!text && prepared.length === 0) {
@@ -464,7 +468,7 @@ export async function sendTripChatMessage({
 
   const fd = new FormData();
   fd.append("trip_id", String(tripId));
-  fd.append("sender_id", normalizeTripChatApiId(senderId));
+  fd.append("sender_id", fromId);
   fd.append("receiver_id", toId);
   fd.append("message", text || (hasAudio ? "تسجيل صوت" : "مرفق"));
   fd.append("type", msgType);
@@ -478,7 +482,12 @@ export async function sendTripChatMessage({
     headers: await tripChatAuthHeaders(),
     body: fd,
   });
-  return parseJsonResponse(res);
+  const json = await parseJsonResponse(res);
+  if (json?.data) {
+    const norm = normalizeChatMessage(json.data);
+    if (norm) json.data = norm;
+  }
+  return json;
 }
 
 async function postTripChatForm(path, fields) {
@@ -688,7 +697,11 @@ function buildDriverResolve(drivers = []) {
     const chatId = getDriverChatUserId(d);
     if (chatId) byUid.set(String(chatId), d);
     [d.user_id, d.firebase_uid, d.uid, d.fcm_token?.replace(/^web_/, "")].forEach((alt) => {
-      if (alt) byUid.set(String(alt), d);
+      if (!alt) return;
+      const s = String(alt);
+      byUid.set(s, d);
+      const stripped = normalizeTripChatApiId(s);
+      if (stripped && stripped !== s) byUid.set(stripped, d);
     });
     const phone = normalizeChatPhone(d.phone);
     if (phone.length >= 8) byPhone.set(phone, d);
