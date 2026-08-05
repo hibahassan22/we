@@ -3,7 +3,7 @@ import { getDriverChatUserId, fetchAllDrivers } from "./driverSaleChatService.js
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { resolveChatMessageType } from "../lib/chatMessageType.js";
 import { normalizeChatMessage } from "../lib/chatRealtime.js";
-import { collectStaffChatIds } from "../lib/chatIdentity.js";
+import { collectStaffChatIds, normalizeTripChatApiId } from "../lib/chatIdentity.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
 import {
   isAudioFile,
@@ -227,7 +227,7 @@ export function normalizeTripChatListRow(item) {
   const tripId = normalizeTripId(item.trip_id ?? item.tripId ?? "");
   const lastRaw = item.last_message ?? item.lastMessage ?? item.message ?? null;
   const lastMessage = typeof lastRaw === "object" && lastRaw !== null
-    ? lastRaw
+    ? (normalizeChatMessage(lastRaw) ?? lastRaw)
     : { message: String(lastRaw ?? ""), type: "message" };
 
   const createdAt = lastMessage.created_at ?? lastMessage.createdAt
@@ -243,8 +243,12 @@ export function normalizeTripChatListRow(item) {
 
   return {
     tripId,
-    senderId: String(lastMessage.sender_id ?? lastMessage.senderId ?? item.sender_id ?? item.senderId ?? ""),
-    receiverId: String(lastMessage.receiver_id ?? lastMessage.receiverId ?? item.receiver_id ?? item.receiverId ?? ""),
+    senderId: normalizeTripChatApiId(
+      lastMessage.sender_id ?? lastMessage.senderId ?? item.sender_id ?? item.senderId ?? "",
+    ),
+    receiverId: normalizeTripChatApiId(
+      lastMessage.receiver_id ?? lastMessage.receiverId ?? item.receiver_id ?? item.receiverId ?? "",
+    ),
     senderName: lastMessage.sender_name ?? lastMessage.senderName ?? item.sender_name ?? item.senderName ?? "",
     lastMessage,
     createdAt,
@@ -295,11 +299,13 @@ export function upsertTripChatListFromMessage(rows, incoming, {
   return [row, ...list];
 }
 
-/** يستخرج رسائل الرحلة من جسم الاستجابة (messages أو data) */
+/** يستخرج رسائل الرحلة من جسم الاستجابة (messages أو data) — بدون بادئة user_ */
 export function parseTripChatMessagesResponse(json, tripId) {
   const expectedTripId = normalizeTripId(tripId);
   const raw = json?.messages ?? json?.data?.messages ?? json?.data ?? [];
-  const list = Array.isArray(raw) ? raw : [];
+  const list = (Array.isArray(raw) ? raw : [])
+    .map((m) => normalizeChatMessage(m) ?? m)
+    .filter(Boolean);
   if (!expectedTripId) return list;
   return list.filter((m) => {
     const tid = m?.trip_id ?? m?.tripId;
@@ -452,8 +458,9 @@ export async function sendTripChatMessage({
   const text = String(message ?? "").replace(/\u200b/g, "").trim()
     || (hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : prepared.length ? "مرفق" : "");
 
-  const toId = String(uploadReceiverId || receiverId || "").trim();
-  if (!tripId || !senderId || !toId) {
+  const toId = normalizeTripChatApiId(uploadReceiverId || receiverId || "");
+  const fromId = normalizeTripChatApiId(senderId);
+  if (!tripId || !fromId || !toId) {
     throw new Error("بيانات الإرسال ناقصة");
   }
   if (!text && prepared.length === 0) {
@@ -462,23 +469,121 @@ export async function sendTripChatMessage({
 
   const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
 
+  console.log("BEFORE API:", fromId);
+  console.log("BEFORE API raw senderId:", senderId);
+  console.log("BEFORE API raw receiverId:", receiverId);
+
+  const payload = {
+    trip_id: String(tripId),
+    sender_id: fromId,
+    receiver_id: toId,
+    message: text || (hasAudio ? "تسجيل صوت" : "مرفق"),
+    type: msgType,
+  };
+
+  console.log("PAYLOAD:", payload);
+  logTripChat("send.payload", payload);
+
   const fd = new FormData();
-  fd.append("trip_id", String(tripId));
-  fd.append("sender_id", String(senderId));
-  fd.append("receiver_id", toId);
-  fd.append("message", text || (hasAudio ? "تسجيل صوت" : "مرفق"));
-  fd.append("type", msgType);
+  fd.append("trip_id", payload.trip_id);
+  fd.append("sender_id", payload.sender_id);
+  fd.append("receiver_id", payload.receiver_id);
+  fd.append("message", payload.message);
+  fd.append("type", payload.type);
   prepared.forEach((file, i) => {
     const name = isAudioFile(file) ? audioUploadFileName(file, i) : (file?.name || `file-${i + 1}`);
     fd.append("attachments[]", file, name);
   });
+
+  // تأكيد نهائي: القيم اللي هتتبعت فعلياً في FormData
+  console.log("FORM DATA sender_id:", fd.get("sender_id"));
+  console.log("FORM DATA receiver_id:", fd.get("receiver_id"));
 
   const res = await fetch(`${API_BASE}/trip-chat/send`, {
     method: "POST",
     headers: await tripChatAuthHeaders(),
     body: fd,
   });
+  const json = await parseJsonResponse(res);
+  if (json?.data) {
+    const norm = normalizeChatMessage(json.data);
+    if (norm) json.data = norm;
+  }
+  return json;
+}
+
+async function postTripChatForm(path, fields) {
+  const fd = new FormData();
+  const idFields = new Set(["trip_id", "sender_id", "receiver_id"]);
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value == null || value === "") return;
+    const raw = idFields.has(key) ? normalizeTripChatApiId(value) : String(value);
+    if (!raw) return;
+    fd.append(key, raw);
+  });
+  const res = await fetch(`${API_BASE}/${path}`, {
+    method: "POST",
+    headers: await tripChatAuthHeaders(),
+    credentials: "same-origin",
+    body: fd,
+  });
   return parseJsonResponse(res);
+}
+
+/**
+ * POST /api/trip-chat/mark-as-delivered
+ * body: trip_id, receiver_id
+ */
+export async function markTripChatAsDelivered({ tripId, receiverId }) {
+  const tid = String(tripId ?? "").trim();
+  const rid = normalizeTripChatApiId(receiverId);
+  if (!tid || !rid) return null;
+  try {
+    return await postTripChatForm("trip-chat/mark-as-delivered", {
+      trip_id: tid,
+      receiver_id: rid,
+    });
+  } catch (err) {
+    logTripChat("mark-delivered.error", { tripId: tid, message: err.message });
+    return null;
+  }
+}
+
+/**
+ * POST /api/trip-chat/mark-as-read
+ * body: trip_id, sender_id, receiver_id
+ */
+export async function markTripChatAsRead({ tripId, senderId, receiverId }) {
+  const tid = String(tripId ?? "").trim();
+  const sid = normalizeTripChatApiId(senderId);
+  const rid = normalizeTripChatApiId(receiverId);
+  if (!tid || !sid || !rid) return null;
+  try {
+    return await postTripChatForm("trip-chat/mark-as-read", {
+      trip_id: tid,
+      sender_id: sid,
+      receiver_id: rid,
+    });
+  } catch (err) {
+    logTripChat("mark-read.error", { tripId: tid, message: err.message });
+    return null;
+  }
+}
+
+/** رسالة وصلت للمستقبل (علامتا صح رمادية) */
+export function isTripMessageDelivered(m) {
+  if (!m) return false;
+  const flag = m.is_delivered ?? m.delivered;
+  if (flag === true || flag === 1 || flag === "1") return true;
+  return Boolean(m.delivered_at);
+}
+
+/** رسالة مقروءة (علامتا صح زرقاء) */
+export function isTripMessageRead(m) {
+  if (!m) return false;
+  const status = String(m?.status ?? "").toLowerCase();
+  const flag = m?.is_read ?? m?.read ?? m?.seen ?? m?.read_at ?? m?.seen_at ?? null;
+  return Boolean(flag) || status === "read" || status === "seen";
 }
 
 /** معرفات السائق فقط (لتصفية الرسائل — بدون دمج كل المشاركين) */
@@ -614,7 +719,11 @@ function buildDriverResolve(drivers = []) {
     const chatId = getDriverChatUserId(d);
     if (chatId) byUid.set(String(chatId), d);
     [d.user_id, d.firebase_uid, d.uid, d.fcm_token?.replace(/^web_/, "")].forEach((alt) => {
-      if (alt) byUid.set(String(alt), d);
+      if (!alt) return;
+      const s = String(alt);
+      byUid.set(s, d);
+      const stripped = normalizeTripChatApiId(s);
+      if (stripped && stripped !== s) byUid.set(stripped, d);
     });
     const phone = normalizeChatPhone(d.phone);
     if (phone.length >= 8) byPhone.set(phone, d);

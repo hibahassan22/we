@@ -59,17 +59,26 @@ export default function ConversationsPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const tripIds = useMemo(() => rows.map((r) => r.tripId), [rows]);
+  const tripRealtimeEntries = useMemo(
+    () => rows
+      .filter((r) => r.tripId && r.senderId && r.receiverId)
+      .map((r) => ({
+        tripId: r.tripId,
+        userA: r.senderId,
+        userB: r.receiverId,
+      })),
+    [rows],
+  );
 
   useTripChatListRealtime(
-    tripIds,
+    tripRealtimeEntries,
     useCallback((incoming) => {
       setRows((prev) => upsertTripChatListFromMessage(prev, incoming, {
         myId,
         activeTripId: chatModal.open ? chatModal.tripId : null,
       }));
     }, [myId, chatModal.open, chatModal.tripId]),
-    tripIds.length > 0,
+    tripRealtimeEntries.length > 0,
   );
 
   const filtered = useMemo(() => {

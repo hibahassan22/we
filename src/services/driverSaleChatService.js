@@ -1,5 +1,6 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { resolveChatMessageType } from "../lib/chatMessageType.js";
+import { normalizeTripChatApiId } from "../lib/chatIdentity.js";
 import {
   isAudioFile,
   prepareAudioFileForUpload,
@@ -19,8 +20,8 @@ async function parseJsonResponse(res) {
 }
 
 function normalizeChat(item) {
-  const senderId = item.sender_id ?? item.senderId ?? "";
-  const receiverId = item.receiver_id ?? item.receiverId ?? "";
+  const senderId = normalizeTripChatApiId(item.sender_id ?? item.senderId ?? "");
+  const receiverId = normalizeTripChatApiId(item.receiver_id ?? item.receiverId ?? "");
   return {
     senderId: String(senderId),
     receiverId: String(receiverId),
@@ -39,7 +40,7 @@ function normalizePhone(value) {
 /** معرّف السائق المستخدم في محادثات الـ API */
 export function getDriverChatUserId(driver) {
   if (!driver) return "";
-  return String(
+  return normalizeTripChatApiId(
     driver.user_id
     ?? driver.firebase_uid
     ?? driver.uid
@@ -72,13 +73,20 @@ export async function fetchDriverSaleChats(signal) {
 
 /** GET /api/driver-sale-chat/{senderId}/{receiverId} */
 export async function fetchDriverSaleChatMessages(senderId, receiverId, signal) {
-  if (!senderId || !receiverId) return [];
+  const fromId = normalizeTripChatApiId(senderId);
+  const toId = normalizeTripChatApiId(receiverId);
+  if (!fromId || !toId) return [];
   const res = await fetch(
-    `${API_BASE}/driver-sale-chat/${encodeURIComponent(senderId)}/${encodeURIComponent(receiverId)}`,
+    `${API_BASE}/driver-sale-chat/${encodeURIComponent(fromId)}/${encodeURIComponent(toId)}`,
     { headers: { Accept: "application/json" }, signal },
   );
   const json = await parseJsonResponse(res);
-  return Array.isArray(json?.messages) ? json.messages : [];
+  const list = Array.isArray(json?.messages) ? json.messages : [];
+  return list.map((m) => ({
+    ...m,
+    sender_id: normalizeTripChatApiId(m.sender_id ?? m.senderId),
+    receiver_id: normalizeTripChatApiId(m.receiver_id ?? m.receiverId),
+  }));
 }
 
 /** جلب محادثة واحدة بين سائق ومبيعات — نفس الخيط مهما كان ترتيب الإرسال */
@@ -133,11 +141,16 @@ export async function sendDriverSaleChatMessage({
   const fallback = hasAudio ? "تسجيل صوت" : hasImage ? "صورة" : "مرفق";
   const text = String(message ?? "").replace(/\u200b/g, "").trim() || (prepared.length ? fallback : "");
   const msgType = hasAudio ? "audio" : hasImage ? "image" : resolveChatMessageType({ message: text, attachments: prepared, type });
+  const fromId = normalizeTripChatApiId(senderId);
+  const toId = normalizeTripChatApiId(receiverId);
+  if (!fromId || !toId) {
+    throw new Error("بيانات الإرسال ناقصة");
+  }
 
   if (prepared.length > 0) {
     const fd = new FormData();
-    fd.append("sender_id", String(senderId ?? ""));
-    fd.append("receiver_id", String(receiverId ?? ""));
+    fd.append("sender_id", fromId);
+    fd.append("receiver_id", toId);
     fd.append("message", text);
     fd.append("type", msgType);
     if (tripId != null && tripId !== "") {
@@ -162,8 +175,8 @@ export async function sendDriverSaleChatMessage({
   }
 
   const body = {
-    sender_id: senderId,
-    receiver_id: receiverId,
+    sender_id: fromId,
+    receiver_id: toId,
     message: text,
     type: msgType,
   };

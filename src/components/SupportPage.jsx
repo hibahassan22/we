@@ -21,6 +21,8 @@ import {
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
 import { appendUniqueMessage } from "../lib/chatRealtime.js";
 import { useTripChatRealtime, useTripChatListRealtime } from "../hooks/useChatRealtime.js";
+import { getTripChatSenderId } from "../lib/chatIdentity.js";
+import { getCurrentSale } from "../services/authService.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -320,6 +322,10 @@ export default function SupportPage() {
   const canDelete = can(PERMISSIONS.SUPPORT_TICKETS_DELETE);
   const canReadChats = can(PERMISSIONS.SUPPORT_TICKETS_REPLY);
   const myId = user?.uid ?? "";
+  const chatSenderId = useMemo(
+    () => getTripChatSenderId({ sale: getCurrentSale(), fallbackUserId: myId }),
+    [myId],
+  );
 
   const driverMap = useMemo(() => {
     const map = new Map();
@@ -435,19 +441,44 @@ export default function SupportPage() {
       setMessages((prev) => appendUniqueMessage(prev, msg));
     }, []),
     activeTab === "live" && Boolean(selectedTripId),
+    useMemo(() => {
+      const pairs = [];
+      const seen = new Set();
+      const addPair = (a, b) => {
+        const na = String(a ?? "").replace(/^user_/i, "").trim();
+        const nb = String(b ?? "").replace(/^user_/i, "").trim();
+        if (!na || !nb || na === nb) return;
+        const key = [na, nb].sort().join("|");
+        if (seen.has(key)) return;
+        seen.add(key);
+        pairs.push({ userA: na, userB: nb });
+      };
+      messages.forEach((m) => addPair(m.sender_id, m.receiver_id));
+      if (chatSenderId && selectedDriverId) addPair(chatSenderId, selectedDriverId);
+      return { pairs };
+    }, [messages, chatSenderId, selectedDriverId]),
   );
 
-  const chatTripIds = useMemo(() => chats.map((c) => c.tripId), [chats]);
+  const chatRealtimeEntries = useMemo(
+    () => chats
+      .filter((c) => c.tripId && (c.senderId || c.sender_id) && (c.receiverId || c.receiver_id))
+      .map((c) => ({
+        tripId: c.tripId,
+        userA: c.senderId ?? c.sender_id,
+        userB: c.receiverId ?? c.receiver_id,
+      })),
+    [chats],
+  );
 
   useTripChatListRealtime(
-    chatTripIds,
+    chatRealtimeEntries,
     useCallback((incoming) => {
       setChats((prev) => upsertTripChatListFromMessage(prev, incoming, {
         myId,
         activeTripId: activeTab === "live" ? selectedTripId : null,
       }));
     }, [myId, activeTab, selectedTripId]),
-    activeTab === "live" && chatTripIds.length > 0,
+    activeTab === "live" && chatRealtimeEntries.length > 0,
   );
 
   useEffect(() => {
@@ -469,7 +500,7 @@ export default function SupportPage() {
     try {
       const res = await sendTripChatMessage({
         tripId: selectedTripId,
-        senderId: myId,
+        senderId: chatSenderId || myId,
         receiverId,
         message: msgText.trim(),
       });
@@ -688,7 +719,7 @@ export default function SupportPage() {
                     <p className="text-center text-gray-400 text-sm py-10">لا توجد رسائل — ابدأ المحادثة</p>
                   ) : (
                     messages.map((msg) => {
-                      const isMe = String(msg.sender_id) === String(myId);
+                      const isMe = String(msg.sender_id) === String(chatSenderId || myId);
                       const displayText = tripChatDisplayText(msg.message);
                       const images = tripMessageImages(msg);
                       return (

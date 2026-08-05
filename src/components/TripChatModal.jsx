@@ -20,11 +20,14 @@ import {
   humanThreadLabel,
   tripMessageMatchesThread,
   enrichConversationThreads,
+  markTripChatAsDelivered,
+  markTripChatAsRead,
+  isTripMessageRead,
+  isTripMessageDelivered,
 } from "../services/tripChatService.js";
 import { fetchTripDetailsById } from "../services/tripService.js";
 import {
   parseLocationMessage,
-  isMessageRead,
   fetchAllDrivers,
   getDriverChatUserId,
 } from "../services/driverSaleChatService.js";
@@ -41,6 +44,8 @@ import {
   collectStaffChatIds,
   getTripChatSenderId,
   isStaffChatId,
+  normalizeTripChatApiId,
+  tripChatIdsEqual,
 } from "../lib/chatIdentity.js";
 import { getCurrentSale } from "../services/authService.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
@@ -235,15 +240,6 @@ export default function TripChatModal({
     return undefined;
   }, [active]);
 
-  useTripChatRealtime(
-    tripId,
-    useCallback((msg) => {
-      setMessages((prev) => appendUniqueMessage(prev, msg));
-      onActivity?.();
-    }, [onActivity]),
-    active && Boolean(tripId),
-  );
-
   const scrollMessagesToBottom = useCallback((force = false) => {
     const el = messagesScrollRef.current;
     if (!el) return;
@@ -377,6 +373,42 @@ export default function TripChatModal({
     [conversationThreadsWithDraft, selectedDriverId],
   );
 
+  const realtimePairs = useMemo(() => {
+    const me = chatSenderId || myId;
+    const pairs = [];
+    const seen = new Set();
+    const addPair = (a, b) => {
+      const na = normalizeTripChatApiId(a);
+      const nb = normalizeTripChatApiId(b);
+      if (!na || !nb || na === nb) return;
+      const key = [na, nb].sort().join("|");
+      if (seen.has(key)) return;
+      seen.add(key);
+      pairs.push({ userA: na, userB: nb });
+    };
+    (Array.isArray(messages) ? messages : []).forEach((m) => {
+      addPair(m.sender_id, m.receiver_id);
+    });
+    if (me && selectedThread) {
+      addPair(me, selectedThread.partnerChatId || selectedThread.partnerId || "");
+    }
+    return { pairs };
+  }, [messages, chatSenderId, myId, selectedThread]);
+
+  useTripChatRealtime(
+    tripId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+      onActivity?.();
+      const me = String(chatSenderId || myId || "").trim();
+      if (me && tripChatIdsEqual(msg.receiver_id, me)) {
+        markTripChatAsDelivered({ tripId, receiverId: me });
+      }
+    }, [onActivity, chatSenderId, myId, tripId]),
+    active && Boolean(tripId),
+    realtimePairs,
+  );
+
   const selectedDriver = selectedThread?.driver || resolveDriver(selectedDriverId);
 
   const selectedDriverLabel = useMemo(() => {
@@ -405,7 +437,7 @@ export default function TripChatModal({
     });
   }, [messages, conversationThreads, tripId, myId, chatSenderId, unreadTick]);
 
-  const markSelectedThreadRead = useCallback(() => {
+  const markSelectedThreadRead = useCallback(async () => {
     if (!tripId || !selectedDriverId) return;
     const threadMsgs = messages.filter((m) => matchesSelectedThread(m, selectedDriverId));
     const latest = threadMsgs.reduce((max, m) => {
@@ -413,7 +445,46 @@ export default function TripChatModal({
       return t > max ? t : max;
     }, Date.now());
     markTripThreadRead(tripId, selectedDriverId, latest);
-  }, [tripId, selectedDriverId, messages, matchesSelectedThread]);
+
+    const me = String(chatSenderId || myId || "").trim();
+    const partner = normalizeTripChatApiId(
+      selectedThread?.partnerChatId
+      || selectedThread?.partnerId
+      || "",
+    );
+    if (!me) return;
+
+    await markTripChatAsDelivered({ tripId, receiverId: me });
+    if (partner) {
+      await markTripChatAsRead({
+        tripId,
+        senderId: partner,
+        receiverId: me,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    setMessages((prev) => prev.map((m) => {
+      if (!matchesSelectedThread(m, selectedDriverId)) return m;
+      const fromPartner = partner && normalizeTripChatApiId(m.sender_id) === partner;
+      const toMe = normalizeTripChatApiId(m.receiver_id) === normalizeTripChatApiId(me);
+      if (!fromPartner && !toMe) return m;
+      return {
+        ...m,
+        is_delivered: true,
+        delivered_at: m.delivered_at || nowIso,
+        ...(fromPartner ? { is_read: true, read_at: m.read_at || nowIso } : {}),
+      };
+    }));
+  }, [
+    tripId,
+    selectedDriverId,
+    messages,
+    matchesSelectedThread,
+    chatSenderId,
+    myId,
+    selectedThread,
+  ]);
 
   useEffect(() => {
     if (!active || !selectedDriverId) return;
@@ -446,12 +517,24 @@ export default function TripChatModal({
 
   const deliverMessage = useCallback(async ({ text = "", files = [] }) => {
     const driver = selectedThread?.driver || driverMap.get(String(selectedDriverId));
-    const chatReceiverId = selectedThread?.partnerId
+    const chatReceiverId = normalizeTripChatApiId(
+      selectedThread?.partnerChatId
+      || selectedThread?.partnerId
       || getDriverChatUserId(driver)
-      || selectedDriverId;
+      || selectedDriverId,
+    );
+    const fromId = normalizeTripChatApiId(chatSenderId || myId);
+    if (!fromId || !chatReceiverId) {
+      throw new Error("بيانات الإرسال ناقصة");
+    }
+    logTripChat("send.request", {
+      tripId,
+      sender_id: fromId,
+      receiver_id: chatReceiverId,
+    });
     const res = await sendTripChatMessage({
       tripId,
-      senderId: chatSenderId || myId,
+      senderId: fromId,
       receiverId: chatReceiverId,
       uploadReceiverId: chatReceiverId,
       message: text,
@@ -963,7 +1046,8 @@ export default function TripChatModal({
                     const audios = tripMessageAudios(m);
                     const displayText = tripChatDisplayText(m.message);
                     const location = parseLocationMessage(m.message);
-                    const read = isMessageRead(m);
+                    const read = isTripMessageRead(m);
+                    const delivered = isTripMessageDelivered(m);
 
                     return (
                       <div key={m.id}>
@@ -1045,6 +1129,11 @@ export default function TripChatModal({
                               {isOutgoing && (
                                 read ? (
                                   <svg className="w-3.5 h-3.5 text-[#53bdeb]" viewBox="0 0 16 15" fill="currentColor" title="تمت القراءة">
+                                    <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
+                                    <path d="M0.5 3.316l-.478-.372a.365.365 0 0 0-.51.063L4.156 9.88a.32.32 0 0 1-.484.033L1.01 6.7a.366.366 0 0 0-.515.006l-.423.433a.364.364 0 0 0 .006.514l3.258 3.185a.32.32 0 0 0 .484-.033l6.272-8.048a.365.365 0 0 0-.063-.51z" />
+                                  </svg>
+                                ) : delivered ? (
+                                  <svg className="w-3.5 h-3.5 text-gray-500" viewBox="0 0 16 15" fill="currentColor" title="تم التسليم">
                                     <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
                                     <path d="M0.5 3.316l-.478-.372a.365.365 0 0 0-.51.063L4.156 9.88a.32.32 0 0 1-.484.033L1.01 6.7a.366.366 0 0 0-.515.006l-.423.433a.364.364 0 0 0 .006.514l3.258 3.185a.32.32 0 0 0 .484-.033l6.272-8.048a.365.365 0 0 0-.063-.51z" />
                                   </svg>
