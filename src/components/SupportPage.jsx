@@ -441,19 +441,44 @@ export default function SupportPage() {
       setMessages((prev) => appendUniqueMessage(prev, msg));
     }, []),
     activeTab === "live" && Boolean(selectedTripId),
+    useMemo(() => {
+      const pairs = [];
+      const seen = new Set();
+      const addPair = (a, b) => {
+        const na = String(a ?? "").replace(/^user_/i, "").trim();
+        const nb = String(b ?? "").replace(/^user_/i, "").trim();
+        if (!na || !nb || na === nb) return;
+        const key = [na, nb].sort().join("|");
+        if (seen.has(key)) return;
+        seen.add(key);
+        pairs.push({ userA: na, userB: nb });
+      };
+      messages.forEach((m) => addPair(m.sender_id, m.receiver_id));
+      if (chatSenderId && selectedDriverId) addPair(chatSenderId, selectedDriverId);
+      return { pairs };
+    }, [messages, chatSenderId, selectedDriverId]),
   );
 
-  const chatTripIds = useMemo(() => chats.map((c) => c.tripId), [chats]);
+  const chatRealtimeEntries = useMemo(
+    () => chats
+      .filter((c) => c.tripId && (c.senderId || c.sender_id) && (c.receiverId || c.receiver_id))
+      .map((c) => ({
+        tripId: c.tripId,
+        userA: c.senderId ?? c.sender_id,
+        userB: c.receiverId ?? c.receiver_id,
+      })),
+    [chats],
+  );
 
   useTripChatListRealtime(
-    chatTripIds,
+    chatRealtimeEntries,
     useCallback((incoming) => {
       setChats((prev) => upsertTripChatListFromMessage(prev, incoming, {
         myId,
         activeTripId: activeTab === "live" ? selectedTripId : null,
       }));
     }, [myId, activeTab, selectedTripId]),
-    activeTab === "live" && chatTripIds.length > 0,
+    activeTab === "live" && chatRealtimeEntries.length > 0,
   );
 
   useEffect(() => {

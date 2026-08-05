@@ -1,15 +1,25 @@
 import { getCurrentSale } from "../services/authService.js";
 
-/** يزيل بادئة user_ — المعرّفات تُستخدم/تُرسل كما في قاعدة البيانات بدون Prefix */
+/** يزيل بادئة user_ — قيم الـ API body تُرسل/تُعرض بدون Prefix */
 export function stripTripChatUserPrefix(id) {
   const s = String(id ?? "").trim();
   if (!s) return "";
   return s.replace(/^user_/i, "");
 }
 
-/** ID خام للشات: بدون user_ أو أي تعديل آخر */
+/** ID خام للشات (form-data / مقارنة): بدون user_ */
 export function normalizeTripChatApiId(id) {
   return stripTripChatUserPrefix(id);
+}
+
+/**
+ * معرّف لقناة Pusher: دائماً بالشكل user_{id}
+ * مثال: 2 → user_2 ، user_5 → user_5
+ */
+export function toTripChannelUserId(id) {
+  const raw = stripTripChatUserPrefix(id);
+  if (!raw) return "";
+  return `user_${raw}`;
 }
 
 /** كل المعرفات المحتملة لموظف/مبيعات في شات الرحلة */
@@ -20,7 +30,10 @@ export function collectStaffChatIds({ sale = null, fallbackId = "" } = {}) {
     if (!s) return;
     ids.add(s);
     const stripped = stripTripChatUserPrefix(s);
-    if (stripped && stripped !== s) ids.add(stripped);
+    if (stripped) {
+      ids.add(stripped);
+      ids.add(`user_${stripped}`);
+    }
   };
 
   add(fallbackId);
@@ -36,7 +49,7 @@ export function collectStaffChatIds({ sale = null, fallbackId = "" } = {}) {
   return ids;
 }
 
-/** المعرّف المفضل لـ sender_id عند POST /trip-chat/send */
+/** المعرّف المفضل لـ sender_id عند POST /trip-chat/send (بدون user_) */
 export function getTripChatSenderId({ sale = null, fallbackUserId = "" } = {}) {
   const s = sale ?? getCurrentSale();
   if (s) {
@@ -53,5 +66,13 @@ export function isStaffChatId(id, staffIds) {
   if (!s) return false;
   if (staffIds.has(s)) return true;
   const stripped = stripTripChatUserPrefix(s);
-  return Boolean(stripped && staffIds.has(stripped));
+  if (!stripped) return false;
+  return staffIds.has(stripped) || staffIds.has(`user_${stripped}`);
+}
+
+/** مقارنة معرّفين مع تجاهل اختلاف بادئة user_ */
+export function tripChatIdsEqual(a, b) {
+  const left = normalizeTripChatApiId(a);
+  const right = normalizeTripChatApiId(b);
+  return Boolean(left) && left === right;
 }

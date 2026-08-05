@@ -43,6 +43,7 @@ export function appendUniqueMessage(messages, incoming) {
 }
 
 function bindChannelEvent(channelName, eventName, onMessage) {
+  if (!channelName) return () => {};
   const pusher = getPusher();
   const channel = pusher.subscribe(channelName);
 
@@ -60,11 +61,29 @@ function bindChannelEvent(channelName, eventName, onMessage) {
 
 /**
  * Subscribe to trip chat realtime updates.
- * Channel: trip.{trip_id} — Event: trip.message.sent
+ * Channel: trip.{trip_id}.{min_user_id}.{max_user_id}
+ * Event: trip.message.sent
  */
-export function subscribeTripChat(tripId, onMessage) {
-  if (!tripId) return () => {};
-  return bindChannelEvent(buildTripChannelName(tripId), TRIP_CHAT_EVENT, onMessage);
+export function subscribeTripChat(tripId, userIdA, userIdB, onMessage) {
+  const channelName = buildTripChannelName(tripId, userIdA, userIdB);
+  if (!channelName) return () => {};
+  return bindChannelEvent(channelName, TRIP_CHAT_EVENT, onMessage);
+}
+
+/** اشتراك بعدة أزواج على نفس الرحلة */
+export function subscribeTripChatPairs(tripId, pairs, onMessage) {
+  const list = Array.isArray(pairs) ? pairs : [];
+  const names = new Set();
+  list.forEach((pair) => {
+    const a = pair?.userA ?? pair?.[0];
+    const b = pair?.userB ?? pair?.[1];
+    const name = buildTripChannelName(tripId, a, b);
+    if (name) names.add(name);
+  });
+  const cleanups = [...names].map((channelName) => (
+    bindChannelEvent(channelName, TRIP_CHAT_EVENT, onMessage)
+  ));
+  return () => cleanups.forEach((fn) => fn());
 }
 
 /**

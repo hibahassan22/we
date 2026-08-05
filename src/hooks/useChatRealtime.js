@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef } from "react";
-import { subscribeTripChat, subscribeDriverSaleChat } from "../lib/chatRealtime.js";
+import {
+  subscribeTripChat,
+  subscribeTripChatPairs,
+  subscribeDriverSaleChat,
+} from "../lib/chatRealtime.js";
 import { getPusher, buildTripChannelName, TRIP_CHAT_EVENT } from "../lib/pusherClient.js";
+import { normalizeChatMessage } from "../lib/chatRealtime.js";
 
 function useStableCallbackRef(callback) {
   const ref = useRef(callback);
@@ -8,39 +13,78 @@ function useStableCallbackRef(callback) {
   return ref;
 }
 
-/** Realtime listener for trip chat (trip.{trip_id}) */
-export function useTripChatRealtime(tripId, onMessage, enabled = true) {
+/**
+ * Realtime listener for trip chat
+ * Channel: trip.{trip_id}.{min_user_id}.{max_user_id}
+ *
+ * @param {string|number} tripId
+ * @param {function} onMessage
+ * @param {boolean} enabled
+ * @param {{ userA?: string, userB?: string, pairs?: Array<{userA:string,userB:string}> }} participants
+ */
+export function useTripChatRealtime(tripId, onMessage, enabled = true, participants = null) {
   const handlerRef = useStableCallbackRef(onMessage);
+  const userA = participants?.userA ?? "";
+  const userB = participants?.userB ?? "";
+  const pairsKey = useMemo(() => {
+    const pairs = Array.isArray(participants?.pairs) ? participants.pairs : [];
+    return pairs
+      .map((p) => `${String(p?.userA ?? "")}|${String(p?.userB ?? "")}`)
+      .filter((s) => s !== "|")
+      .sort()
+      .join(",");
+  }, [participants]);
 
   useEffect(() => {
     if (!enabled || !tripId) return undefined;
-    return subscribeTripChat(tripId, (msg) => handlerRef.current?.(msg));
-  }, [tripId, enabled, handlerRef]);
+
+    const pairs = Array.isArray(participants?.pairs) ? participants.pairs : [];
+    if (pairs.length > 0) {
+      return subscribeTripChatPairs(tripId, pairs, (msg) => handlerRef.current?.(msg));
+    }
+    if (userA && userB) {
+      return subscribeTripChat(tripId, userA, userB, (msg) => handlerRef.current?.(msg));
+    }
+    return undefined;
+  }, [tripId, enabled, handlerRef, userA, userB, pairsKey]);
 }
 
-/** Realtime updates for multiple trip channels (قائمة المحادثات) */
-export function useTripChatListRealtime(tripIds, onMessage, enabled = true) {
+/**
+ * Realtime updates for trip list rows.
+ * @param {Array<{ tripId: string, userA?: string, userB?: string }>} entries
+ */
+export function useTripChatListRealtime(entries, onMessage, enabled = true) {
   const handlerRef = useStableCallbackRef(onMessage);
-  const idsKey = useMemo(
-    () => [...new Set((Array.isArray(tripIds) ? tripIds : []).map(String).filter(Boolean))].sort().join(","),
-    [tripIds],
-  );
+  const channelsKey = useMemo(() => {
+    const list = Array.isArray(entries) ? entries : [];
+    return list
+      .map((e) => {
+        const name = buildTripChannelName(e?.tripId, e?.userA, e?.userB);
+        return name || "";
+      })
+      .filter(Boolean)
+      .sort()
+      .join(",");
+  }, [entries]);
 
   useEffect(() => {
-    if (!enabled || !idsKey) return undefined;
+    if (!enabled || !channelsKey) return undefined;
     const pusher = getPusher();
-    const ids = idsKey.split(",");
-    const cleanups = ids.map((tripId) => {
-      const channelName = buildTripChannelName(tripId);
+    const names = channelsKey.split(",");
+    const cleanups = names.map((channelName) => {
       const channel = pusher.subscribe(channelName);
-      const handler = (data) => handlerRef.current?.(data, tripId);
+      const tripId = channelName.split(".")[1];
+      const handler = (data) => {
+        const msg = normalizeChatMessage(data);
+        handlerRef.current?.(msg ?? data, tripId);
+      };
       channel.bind(TRIP_CHAT_EVENT, handler);
       return () => {
         channel.unbind(TRIP_CHAT_EVENT, handler);
       };
     });
     return () => cleanups.forEach((fn) => fn());
-  }, [idsKey, enabled, handlerRef]);
+  }, [channelsKey, enabled, handlerRef]);
 }
 
 /** Realtime listener for driver ↔ sale chat (driver-sale.{sorted_ids}) */

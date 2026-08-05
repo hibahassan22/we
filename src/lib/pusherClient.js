@@ -1,5 +1,5 @@
 import Pusher from "pusher-js";
-import { normalizeTripChatApiId } from "./chatIdentity.js";
+import { normalizeTripChatApiId, toTripChannelUserId } from "./chatIdentity.js";
 
 const PUSHER_KEY = import.meta.env.VITE_PUSHER_APP_KEY || "c06bd8ecf9bbd62e3963";
 const PUSHER_CLUSTER = import.meta.env.VITE_PUSHER_CLUSTER || "ap1";
@@ -16,9 +16,18 @@ export function getPusher() {
   return pusherInstance;
 }
 
-/** trip.{trip_id} */
-export function buildTripChannelName(tripId) {
-  return `trip.${String(tripId)}`;
+/**
+ * trip.{trip_id}.{min_user_id}.{max_user_id}
+ * مثال: trip.10.user_2.user_5
+ * المعرّفات تُرتَّب أبجدياً بعد توحيدها إلى user_{id}
+ */
+export function buildTripChannelName(tripId, userIdA, userIdB) {
+  const tid = String(tripId ?? "").trim();
+  const a = toTripChannelUserId(userIdA);
+  const b = toTripChannelUserId(userIdB);
+  if (!tid || !a || !b) return "";
+  const [min, max] = [a, b].sort();
+  return `trip.${tid}.${min}.${max}`;
 }
 
 /**
@@ -30,6 +39,7 @@ export function buildDriverSaleChannelName(senderId, receiverId) {
     normalizeTripChatApiId(senderId),
     normalizeTripChatApiId(receiverId),
   ].sort();
+  if (!a || !b) return "";
   return `driver-sale.${a}.${b}`;
 }
 

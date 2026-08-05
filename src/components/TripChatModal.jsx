@@ -45,6 +45,7 @@ import {
   getTripChatSenderId,
   isStaffChatId,
   normalizeTripChatApiId,
+  tripChatIdsEqual,
 } from "../lib/chatIdentity.js";
 import { getCurrentSale } from "../services/authService.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
@@ -239,19 +240,6 @@ export default function TripChatModal({
     return undefined;
   }, [active]);
 
-  useTripChatRealtime(
-    tripId,
-    useCallback((msg) => {
-      setMessages((prev) => appendUniqueMessage(prev, msg));
-      onActivity?.();
-      const me = String(chatSenderId || myId || "").trim();
-      if (me && normalizeTripChatApiId(msg.receiver_id) === normalizeTripChatApiId(me)) {
-        markTripChatAsDelivered({ tripId, receiverId: me });
-      }
-    }, [onActivity, chatSenderId, myId, tripId]),
-    active && Boolean(tripId),
-  );
-
   const scrollMessagesToBottom = useCallback((force = false) => {
     const el = messagesScrollRef.current;
     if (!el) return;
@@ -385,6 +373,42 @@ export default function TripChatModal({
     [conversationThreadsWithDraft, selectedDriverId],
   );
 
+  const realtimePairs = useMemo(() => {
+    const me = chatSenderId || myId;
+    const pairs = [];
+    const seen = new Set();
+    const addPair = (a, b) => {
+      const na = normalizeTripChatApiId(a);
+      const nb = normalizeTripChatApiId(b);
+      if (!na || !nb || na === nb) return;
+      const key = [na, nb].sort().join("|");
+      if (seen.has(key)) return;
+      seen.add(key);
+      pairs.push({ userA: na, userB: nb });
+    };
+    (Array.isArray(messages) ? messages : []).forEach((m) => {
+      addPair(m.sender_id, m.receiver_id);
+    });
+    if (me && selectedThread) {
+      addPair(me, selectedThread.partnerChatId || selectedThread.partnerId || "");
+    }
+    return { pairs };
+  }, [messages, chatSenderId, myId, selectedThread]);
+
+  useTripChatRealtime(
+    tripId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+      onActivity?.();
+      const me = String(chatSenderId || myId || "").trim();
+      if (me && tripChatIdsEqual(msg.receiver_id, me)) {
+        markTripChatAsDelivered({ tripId, receiverId: me });
+      }
+    }, [onActivity, chatSenderId, myId, tripId]),
+    active && Boolean(tripId),
+    realtimePairs,
+  );
+
   const selectedDriver = selectedThread?.driver || resolveDriver(selectedDriverId);
 
   const selectedDriverLabel = useMemo(() => {
@@ -493,12 +517,24 @@ export default function TripChatModal({
 
   const deliverMessage = useCallback(async ({ text = "", files = [] }) => {
     const driver = selectedThread?.driver || driverMap.get(String(selectedDriverId));
-    const chatReceiverId = selectedThread?.partnerId
+    const chatReceiverId = normalizeTripChatApiId(
+      selectedThread?.partnerChatId
+      || selectedThread?.partnerId
       || getDriverChatUserId(driver)
-      || selectedDriverId;
+      || selectedDriverId,
+    );
+    const fromId = normalizeTripChatApiId(chatSenderId || myId);
+    if (!fromId || !chatReceiverId) {
+      throw new Error("بيانات الإرسال ناقصة");
+    }
+    logTripChat("send.request", {
+      tripId,
+      sender_id: fromId,
+      receiver_id: chatReceiverId,
+    });
     const res = await sendTripChatMessage({
       tripId,
-      senderId: chatSenderId || myId,
+      senderId: fromId,
       receiverId: chatReceiverId,
       uploadReceiverId: chatReceiverId,
       message: text,
