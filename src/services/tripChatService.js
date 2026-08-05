@@ -477,12 +477,6 @@ export async function sendTripChatMessage({
     type: msgType,
   };
 
-  // تشخيص ظاهر في Console حتى لو الفلتر يخفي log العادي
-  console.warn("[trip-chat/send] before fetch", {
-    rawSenderId: senderId,
-    rawReceiverId: receiverId,
-    ...payload,
-  });
   logTripChat("send.payload", payload);
 
   const fd = new FormData();

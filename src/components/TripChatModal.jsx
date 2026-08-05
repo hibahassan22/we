@@ -527,16 +527,6 @@ export default function TripChatModal({
     if (!fromId || !chatReceiverId) {
       throw new Error("بيانات الإرسال ناقصة");
     }
-    console.warn("[TripChatModal] deliverMessage", {
-      trip_id: tripId,
-      sender_id: fromId,
-      receiver_id: chatReceiverId,
-      chatSenderId,
-      myId,
-      partnerChatId: selectedThread?.partnerChatId,
-      partnerId: selectedThread?.partnerId,
-    });
-    toast.info(`إرسال → من: ${fromId} | إلى: ${chatReceiverId}`);
     logTripChat("send.request", {
       tripId,
       sender_id: fromId,
@@ -557,7 +547,7 @@ export default function TripChatModal({
       const msgs = await fetchTripChatMessages(tripId);
       setMessages(msgs);
     }
-  }, [tripId, myId, chatSenderId, selectedDriverId, selectedThread, driverMap, toast]);
+  }, [tripId, myId, chatSenderId, selectedDriverId, selectedThread, driverMap]);
 
   const startRecording = async () => {
     if (recording || sending) return;

@@ -18,16 +18,23 @@ export function getPusher() {
 
 /**
  * trip.{trip_id}.{min_user_id}.{max_user_id}
- * مثال: trip.331.abcldpjemg00.pmutIUFWxbWMhnekgPWju9LjPtz1
- * المعرّفات بدون بادئة user_، مرتّبة أبجدياً
+ * مطابق لكود الموبايل (Dart): IDs خام بدون user_ ثم sort أبجدي
+ *
+ * مثال:
+ *   id1 = "abcldpjemg00"
+ *   id2 = "pmutIUFWxbWMhnekgPWju9LjPtz1"
+ *   → trip.331.abcldpjemg00.pmutIUFWxbWMhnekgPWju9LjPtz1
  */
 export function buildTripChannelName(tripId, userIdA, userIdB) {
   const tid = String(tripId ?? "").trim();
-  const a = toTripChannelUserId(userIdA);
-  const b = toTripChannelUserId(userIdB);
-  if (!tid || !a || !b) return "";
-  const [min, max] = [a, b].sort();
-  return `trip.${tid}.${min}.${max}`;
+  // 1) IDs الحقيقية بدون أي Prefix
+  const id1 = toTripChannelUserId(userIdA);
+  const id2 = toTripChannelUserId(userIdB);
+  if (!tid || !id1 || !id2) return "";
+  // 2) ترتيب أبجدي
+  const ids = [id1, id2].sort();
+  // 3) اسم القناة
+  return `trip.${tid}.${ids[0]}.${ids[1]}`;
 }
 
 /**
