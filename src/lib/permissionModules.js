@@ -140,7 +140,7 @@ export const PERMISSION_MODULES = [
     name: "مركز الموافقات",
     icon: "✅",
     iconBg: "bg-emerald-100",
-    permissions: [perm(PERMISSIONS.APPROVALS_READ), perm(PERMISSIONS.APPROVALS_EDIT)],
+    permissions: [perm(PERMISSIONS.APPROVALS_APPROVE), perm(PERMISSIONS.APPROVALS_REJECT)],
   },
   {
     id: "system",

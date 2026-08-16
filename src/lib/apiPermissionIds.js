@@ -21,6 +21,10 @@ export const API_PERM = {
   NOTIFICATION_CREATE: 19,
   NOTIFICATIONS_SIDEBAR: 20,
   APPROVALS_SIDEBAR: 21,
+  /** رفض الطلب — module: مركز الموافقات */
+  APPROVALS_REJECT: 152,
+  /** الموافقة — module: مركز الموافقات */
+  APPROVALS_APPROVE: 153,
   ACTIVITY_ADMIN: 22,
   ACTIVITY_SALES: 23,
   ACTIVITY_DRIVER: 24,

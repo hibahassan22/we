@@ -528,7 +528,9 @@ async function enrichBrokerWithdrawRequests(list) {
 
 export default function ApprovalsPage() {
   const { can } = usePermissions();
-  const canApprove = can(PERMISSIONS.APPROVALS_EDIT) || can(PERMISSIONS.APPROVALS_READ);
+  const canApprove = can(PERMISSIONS.APPROVALS_APPROVE) || can(PERMISSIONS.APPROVALS_EDIT);
+  const canReject = can(PERMISSIONS.APPROVALS_REJECT) || can(PERMISSIONS.APPROVALS_EDIT);
+  const canActOnApprovals = canApprove || canReject;
   const [requests, setRequests] = useState([]);
   const [paymentRequests, setPaymentRequests] = useState([]);
   const [passengerRequests, setPassengerRequests] = useState([]);
@@ -865,22 +867,26 @@ export default function ApprovalsPage() {
           )}
         </div>
 
-        {req.status === "معلق" && canApprove && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <button
-              disabled={actionLoading === req.id}
-              onClick={() => handleReject(req.id)}
-              className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {actionLoading === req.id ? "جارٍ الرفض..." : "رفض الطلب"}
-            </button>
-            <button
-              disabled={actionLoading === req.id}
-              onClick={() => handleApprove(req.id)}
-              className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {actionLoading === req.id ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
-            </button>
+        {req.status === "معلق" && (canApprove || canReject) && (
+          <div className={`grid gap-3 pt-1 ${canApprove && canReject ? "grid-cols-2" : "grid-cols-1"}`}>
+            {canReject && (
+              <button
+                disabled={actionLoading === req.id}
+                onClick={() => handleReject(req.id)}
+                className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {actionLoading === req.id ? "جارٍ الرفض..." : "رفض الطلب"}
+              </button>
+            )}
+            {canApprove && (
+              <button
+                disabled={actionLoading === req.id}
+                onClick={() => handleApprove(req.id)}
+                className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {actionLoading === req.id ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -959,22 +965,26 @@ export default function ApprovalsPage() {
           ) : null}
         </div>
 
-        {req.status === "معلق" && canApprove && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <button
-              disabled={isLoading}
-              onClick={() => handleRejectPayment(req.id)}
-              className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {isLoading ? "جارٍ الرفض..." : "رفض الطلب"}
-            </button>
-            <button
-              disabled={isLoading}
-              onClick={() => handleApprovePayment(req.id)}
-              className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {isLoading ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
-            </button>
+        {req.status === "معلق" && (canApprove || canReject) && (
+          <div className={`grid gap-3 pt-1 ${canApprove && canReject ? "grid-cols-2" : "grid-cols-1"}`}>
+            {canReject && (
+              <button
+                disabled={isLoading}
+                onClick={() => handleRejectPayment(req.id)}
+                className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {isLoading ? "جارٍ الرفض..." : "رفض الطلب"}
+              </button>
+            )}
+            {canApprove && (
+              <button
+                disabled={isLoading}
+                onClick={() => handleApprovePayment(req.id)}
+                className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {isLoading ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1056,24 +1066,28 @@ export default function ApprovalsPage() {
           )}
         </div>
 
-        {req.status === "معلق" && canApprove && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <button
-              type="button"
-              disabled={actionLoading === actionKey}
-              onClick={() => handleRejectPassenger(req.id)}
-              className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {actionLoading === actionKey ? "جارٍ الرفض..." : "رفض الطلب"}
-            </button>
-            <button
-              type="button"
-              disabled={actionLoading === actionKey}
-              onClick={() => handleApprovePassenger(req.id)}
-              className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-            >
-              {actionLoading === actionKey ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
-            </button>
+        {req.status === "معلق" && (canApprove || canReject) && (
+          <div className={`grid gap-3 pt-1 ${canApprove && canReject ? "grid-cols-2" : "grid-cols-1"}`}>
+            {canReject && (
+              <button
+                type="button"
+                disabled={actionLoading === actionKey}
+                onClick={() => handleRejectPassenger(req.id)}
+                className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {actionLoading === actionKey ? "جارٍ الرفض..." : "رفض الطلب"}
+              </button>
+            )}
+            {canApprove && (
+              <button
+                type="button"
+                disabled={actionLoading === actionKey}
+                onClick={() => handleApprovePassenger(req.id)}
+                className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {actionLoading === actionKey ? "جارٍ الموافقة..." : "الموافقة على الطلب"}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1135,7 +1149,7 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
-        {req.status === "معلق" && canApprove && (
+        {req.status === "معلق" && canActOnApprovals && (
           <button
             type="button"
             onClick={() => setRefundModal(req.raw)}
@@ -1222,6 +1236,8 @@ export default function ApprovalsPage() {
         onClose={() => setRefundModal(null)}
         refund={refundModal}
         onSuccess={fetchAll}
+        canApprove={canApprove}
+        canReject={canReject}
       />
     </div>
   );
