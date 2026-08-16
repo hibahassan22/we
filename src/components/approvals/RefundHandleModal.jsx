@@ -22,7 +22,14 @@ function InfoRow({ label, value }) {
   );
 }
 
-export default function RefundHandleModal({ isOpen, onClose, refund, onSuccess }) {
+export default function RefundHandleModal({
+  isOpen,
+  onClose,
+  refund,
+  onSuccess,
+  canApprove = true,
+  canReject = true,
+}) {
   const toast = useToast();
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
@@ -94,24 +101,30 @@ export default function RefundHandleModal({ isOpen, onClose, refund, onSuccess }
       isSubmitting={!!submitting}
       size="lg"
       footer={
-        <div className="grid grid-cols-2 gap-3 w-full">
-          <button
-            type="button"
-            disabled={!!submitting}
-            onClick={submitReject}
-            className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-          >
-            {submitting === "reject" ? "جارٍ الرفض..." : "رفض الطلب"}
-          </button>
-          <button
-            type="button"
-            disabled={!!submitting}
-            onClick={submitAccept}
-            className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
-          >
-            {submitting === "accept" ? "جارٍ الإرسال..." : "إرسال للموافقة"}
-          </button>
-        </div>
+        (canApprove || canReject) ? (
+          <div className={`grid gap-3 w-full ${canApprove && canReject ? "grid-cols-2" : "grid-cols-1"}`}>
+            {canReject && (
+              <button
+                type="button"
+                disabled={!!submitting}
+                onClick={submitReject}
+                className="flex items-center justify-center gap-2 bg-red-500 hover:bg-red-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {submitting === "reject" ? "جارٍ الرفض..." : "رفض الطلب"}
+              </button>
+            )}
+            {canApprove && (
+              <button
+                type="button"
+                disabled={!!submitting}
+                onClick={submitAccept}
+                className="flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white text-sm font-medium py-2.5 rounded-xl transition-colors disabled:opacity-50"
+              >
+                {submitting === "accept" ? "جارٍ الإرسال..." : "إرسال للموافقة"}
+              </button>
+            )}
+          </div>
+        ) : null
       }
     >
       <div className="space-y-4">

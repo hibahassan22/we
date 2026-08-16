@@ -74,6 +74,10 @@ export const PERMISSIONS = {
   SYSTEM_EDIT: "System.Edit",
   APPROVALS_READ: "Approvals.Read",
   APPROVALS_EDIT: "Approvals.Edit",
+  /** موافقة الطلبات في مركز الموافقات — API: approve (id 153) */
+  APPROVALS_APPROVE: "Approvals.Approve",
+  /** رفض الطلبات في مركز الموافقات — API: remove (id 152) */
+  APPROVALS_REJECT: "Approvals.Reject",
   DASHBOARD_READ: "Dashboard.Read",
   ACCOUNTS_READ: "Accounts.Read",
   REVIEWS_READ: "perm:65",
@@ -176,6 +180,8 @@ export const PERMISSION_LABELS = {
   [PERMISSIONS.SYSTEM_EDIT]: "تعديل النظام",
   [PERMISSIONS.APPROVALS_READ]: "عرض الموافقات",
   [PERMISSIONS.APPROVALS_EDIT]: "إدارة الموافقات",
+  [PERMISSIONS.APPROVALS_APPROVE]: "الموافقة",
+  [PERMISSIONS.APPROVALS_REJECT]: "رفض الطلب",
   [PERMISSIONS.DASHBOARD_READ]: "عرض لوحة التحكم",
   [PERMISSIONS.ACCOUNTS_READ]: "عرض الحسابات",
   [PERMISSIONS.REVIEWS_READ]: "المراجعات",
@@ -317,8 +323,13 @@ export function expandPermissions(permissions = []) {
   }
   if (set.has(PERMISSIONS.DRIVERS_EDIT)) add(PERMISSIONS.DRIVERS_SUSPEND);
   if (set.has(PERMISSIONS.DRIVERS_SUSPEND)) add(PERMISSIONS.DRIVERS_EDIT);
-  if (set.has(PERMISSIONS.APPROVALS_READ)) add(PERMISSIONS.APPROVALS_EDIT);
-  if (set.has(PERMISSIONS.APPROVALS_EDIT)) add(PERMISSIONS.APPROVALS_READ);
+  /* عرض الصفحة لا يمنح الموافقة/الرفض تلقائياً */
+  if (set.has(PERMISSIONS.APPROVALS_EDIT)) {
+    add(PERMISSIONS.APPROVALS_READ, PERMISSIONS.APPROVALS_APPROVE, PERMISSIONS.APPROVALS_REJECT);
+  }
+  if (set.has(PERMISSIONS.APPROVALS_APPROVE) || set.has(PERMISSIONS.APPROVALS_REJECT)) {
+    add(PERMISSIONS.APPROVALS_READ);
+  }
 
   return [...set];
 }
