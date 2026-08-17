@@ -27,19 +27,5 @@ export async function fetchCities(signal) {
     .filter((c) => c.name);
 }
 
-/** جنسيات شائعة للاختيار */
-export const NATIONALITY_OPTIONS = [
-  "سعودي",
-  "مصري",
-  "يمني",
-  "سوري",
-  "أردني",
-  "فلسطيني",
-  "سوداني",
-  "هندي",
-  "باكستاني",
-  "فلبيني",
-  "بنغلاديشي",
-  "نيبالي",
-  "غير سعودي",
-];
+/** @deprecated استخدم fetchNationalityNames / useNationalities — الجنسيات من إدارة النظام */
+export const NATIONALITY_OPTIONS = [];

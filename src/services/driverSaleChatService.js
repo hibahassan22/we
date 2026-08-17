@@ -1,19 +1,49 @@
 import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import { resolveChatMessageType } from "../lib/chatMessageType.js";
+import { getIdToken, getSession } from "./authService.js";
 import {
   isAudioFile,
   prepareAudioFileForUpload,
   audioUploadFileName,
 } from "../lib/chatAudioUpload.js";
 
-// رابط مطلق — على السيرفر مفيش Vite proxy زي المحلي
-const API_BASE = "https://drivo1.elmoroj.com/api";
+import {
+  fetchAccountScopedDrivers,
+  resolveCurrentSaleIdForScope,
+} from "./accountScopeService.js";
+import { shouldBypassAccountSaleScope } from "./roleService.js";
+
+const API_BASE = "/api";
+
+const fetchInit = (extra = {}) => ({ credentials: "same-origin", ...extra });
+
+async function driverChatAuthHeaders() {
+  const session = getSession();
+  const token = session?.token ?? session?.sale?.token ?? session?.sale?.api_token ?? await getIdToken();
+  const headers = {
+    Accept: "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function formatApiError(json, status) {
+  const errors = json?.errors;
+  if (errors && typeof errors === "object") {
+    const lines = Object.entries(errors).flatMap(([field, val]) => {
+      const msgs = Array.isArray(val) ? val : [val];
+      return msgs.filter(Boolean).map((m) => `${field}: ${m}`);
+    });
+    if (lines.length) return lines.join(" — ");
+  }
+  return json?.message ?? json?.error ?? `خطأ ${status}`;
+}
 
 async function parseJsonResponse(res) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = json?.message ?? json?.error ?? `خطأ ${res.status}`;
-    throw new Error(msg);
+    throw new Error(formatApiError(json, res.status));
   }
   return json;
 }
@@ -48,23 +78,35 @@ export function getDriverChatUserId(driver) {
   );
 }
 
-/** GET /api/drivers */
+/**
+ * أدمن / مدير العملاء / مدير خدمة العملاء / مدير → GET /api/drivers
+ * باقي الأدوار → POST /api/account/drivers بـ sale_id
+ */
 export async function fetchAllDrivers(signal) {
-  const res = await fetch(`${API_BASE}/drivers`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  const json = await res.json().catch(() => []);
-  if (Array.isArray(json)) return json;
-  return json?.data ?? json?.drivers ?? [];
+  if (await shouldBypassAccountSaleScope()) {
+    const res = await fetch(`${API_BASE}/drivers`, fetchInit({
+      headers: { Accept: "application/json" },
+      signal,
+    }));
+    const json = await res.json().catch(() => []);
+    if (Array.isArray(json)) return json;
+    return json?.data ?? json?.drivers ?? [];
+  }
+
+  const saleId = await resolveCurrentSaleIdForScope().catch(() => "");
+  if (!saleId) {
+    throw new Error("لا يوجد sale_id لجلب سائقي الأكونت");
+  }
+  const scoped = await fetchAccountScopedDrivers(saleId);
+  return Array.isArray(scoped) ? scoped : [];
 }
 
 /** GET /api/driver-sale-chat/last-chats */
 export async function fetchDriverSaleChats(signal) {
-  const res = await fetch(`${API_BASE}/driver-sale-chat/last-chats`, {
+  const res = await fetch(`${API_BASE}/driver-sale-chat/last-chats`, fetchInit({
     headers: { Accept: "application/json" },
     signal,
-  });
+  }));
   const json = await parseJsonResponse(res);
   const list = Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []);
   return list.map(normalizeChat);
@@ -75,7 +117,7 @@ export async function fetchDriverSaleChatMessages(senderId, receiverId, signal) 
   if (!senderId || !receiverId) return [];
   const res = await fetch(
     `${API_BASE}/driver-sale-chat/${encodeURIComponent(senderId)}/${encodeURIComponent(receiverId)}`,
-    { headers: { Accept: "application/json" }, signal },
+    fetchInit({ headers: { Accept: "application/json" }, signal }),
   );
   const json = await parseJsonResponse(res);
   return Array.isArray(json?.messages) ? json.messages : [];
@@ -122,7 +164,13 @@ export async function sendDriverSaleChatMessage({
   const prepared = [];
   for (const file of files.slice(0, 3)) {
     if (isAudioFile(file)) {
-      prepared.push(await prepareAudioFileForUpload(file));
+      try {
+        prepared.push(await prepareAudioFileForUpload(file));
+      } catch (e) {
+        throw new Error(
+          e?.message || "تعذر تجهيز التسجيل الصوتي — أعدي التسجيل أو أرفقي ملف wav/mp3",
+        );
+      }
     } else {
       prepared.push(file);
     }
@@ -149,11 +197,11 @@ export async function sendDriverSaleChatMessage({
         : (file?.name || `image-${i + 1}.jpg`);
       fd.append("attachments[]", file, name);
     });
-    const res = await fetch(`${API_BASE}/driver-sale-chat/send`, {
+    const res = await fetch(`${API_BASE}/driver-sale-chat/send`, fetchInit({
       method: "POST",
-      headers: { Accept: "application/json" },
+      headers: await driverChatAuthHeaders(),
       body: fd,
-    });
+    }));
     return parseJsonResponse(res);
   }
 
@@ -171,11 +219,14 @@ export async function sendDriverSaleChatMessage({
     body.trip_id = Number(tripId) || tripId;
   }
 
-  const res = await fetch(`${API_BASE}/driver-sale-chat/send`, {
+  const res = await fetch(`${API_BASE}/driver-sale-chat/send`, fetchInit({
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    headers: {
+      ...(await driverChatAuthHeaders()),
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(body),
-  });
+  }));
   return parseJsonResponse(res);
 }
 
@@ -230,8 +281,12 @@ export function parseLocationMessage(text) {
 /** حالة قراءة الرسالة (لعرض علامات الصح) */
 export function isMessageRead(m) {
   const status = String(m?.status ?? "").toLowerCase();
-  const flag = m?.is_read ?? m?.read ?? m?.seen ?? m?.read_at ?? m?.seen_at ?? null;
-  return Boolean(flag) || status === "read" || status === "seen";
+  if (status === "read" || status === "seen") return true;
+  const flag = m?.is_read ?? m?.read ?? m?.seen ?? null;
+  if (flag === false || flag === 0 || flag === "0") return false;
+  if (flag === true || flag === 1 || flag === "1") return true;
+  if (m?.read_at || m?.seen_at) return true;
+  return false;
 }
 
 export function resolvePartnerId(chat, myId = "") {

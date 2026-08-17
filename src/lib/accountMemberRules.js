@@ -56,9 +56,16 @@ export function assertCanAddMemberToAccount(options) {
 
 export function isMemberAccountConflictError(err) {
   if (!err) return false;
-  if (err.code === "MEMBER_ACCOUNT_CONFLICT") return true;
+  if (err.code === "MEMBER_ACCOUNT_CONFLICT" || err.code === "MEMBER_ALREADY_IN_ACCOUNT") {
+    return true;
+  }
   const msg = String(err.message ?? "").toLowerCase();
-  return msg.includes("أكونت") || (msg.includes("account") && msg.includes("member"));
+  return (
+    msg.includes("already exists in this account")
+    || msg.includes("موجود بالفعل داخل هذا الأكونت")
+    || msg.includes("أكونت")
+    || (msg.includes("account") && msg.includes("member"))
+  );
 }
 
 /** sale_ids الموجودين كأعضاء في أي أكونت (لا يُضافون كعضو مرة أخرى) */

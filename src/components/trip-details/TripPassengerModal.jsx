@@ -5,6 +5,7 @@ import { fetchCustomersList, genderToApi } from "../../services/customerService.
 import { requestAddPassenger } from "../../services/tripService.js";
 import { formatApiTime, mapOperationDays } from "../../lib/tripFormUtils.js";
 import { useToast } from "../../lib/toast";
+import { useNationalities } from "../../hooks/useNationalities.js";
 
 const DAY_OPTIONS = [
   { id: "sat", label: "السبت" },
@@ -18,6 +19,7 @@ const DAY_OPTIONS = [
 
 export default function TripPassengerModal({ isOpen, onClose, tripId, defaultDays = [], onSuccess }) {
   const toast = useToast();
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(isOpen);
   const [customers, setCustomers] = useState([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customersError, setCustomersError] = useState(null);
@@ -27,7 +29,7 @@ export default function TripPassengerModal({ isOpen, onClose, tripId, defaultDay
 
   const [customerId, setCustomerId] = useState("");
   const [fullName, setFullName] = useState("");
-  const [nationality, setNationality] = useState("سعودي");
+  const [nationality, setNationality] = useState("");
   const [gender, setGender] = useState("ذكر");
   const [activeDays, setActiveDays] = useState(defaultDays.length ? defaultDays : ["sat", "sun", "mon"]);
   const [departureTime, setDepartureTime] = useState("07:00");
@@ -68,7 +70,7 @@ export default function TripPassengerModal({ isOpen, onClose, tripId, defaultDay
     const c = customers.find((x) => String(x.id) === String(id));
     if (c) {
       setFullName(c.name ?? c.full_name ?? "");
-      setNationality(c.nationality ?? "سعودي");
+      setNationality(c.nationality ?? "");
       setGender(c.gender === "female" ? "أنثى" : c.gender === "male" ? "ذكر" : (c.gender ?? "ذكر"));
     }
   };
@@ -165,7 +167,22 @@ export default function TripPassengerModal({ isOpen, onClose, tripId, defaultDay
               <input value={fullName} onChange={(e) => setFullName(e.target.value)} className={modalInputClass} disabled={submitting} />
             </ModalField>
             <ModalField label="الجنسية">
-              <input value={nationality} onChange={(e) => setNationality(e.target.value)} className={modalInputClass} disabled={submitting} />
+              <select
+                value={nationality}
+                onChange={(e) => setNationality(e.target.value)}
+                className={`${modalInputClass} appearance-none`}
+                disabled={submitting || nationalitiesLoading}
+              >
+                <option value="" disabled hidden>
+                  {nationalitiesLoading ? "جاري تحميل الجنسيات..." : "اختر الجنسية"}
+                </option>
+                {nationality && !nationalityOptions.includes(nationality) && (
+                  <option value={nationality}>{nationality}</option>
+                )}
+                {nationalityOptions.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
             </ModalField>
           </div>
 
@@ -212,11 +229,15 @@ export default function TripPassengerModal({ isOpen, onClose, tripId, defaultDay
                 label="نقطة الانطلاق"
                 hasCoords={fromCoords}
                 onClick={() => setMapTarget("from")}
+                onCoords={(point) => setFromCoords(point)}
+                placeholder="لينك خرائط أو إحداثيات…"
               />
               <MapPointButton
                 label="نقطة الوصول"
                 hasCoords={toCoords}
                 onClick={() => setMapTarget("to")}
+                onCoords={(point) => setToCoords(point)}
+                placeholder="لينك خرائط أو إحداثيات…"
               />
             </div>
           </div>

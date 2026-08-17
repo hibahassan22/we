@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useToast } from "../lib/toast";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "./ui/AppModal";
 import {
@@ -7,7 +7,12 @@ import {
   OFFERED_STATUS_OPTIONS,
 } from "../services/tripService.js";
 import { fetchSalesList } from "../services/salesService.js";
-import { calcOurCommission15 } from "../lib/tripFormUtils.js";
+import {
+  calcOurCommission15,
+  OPERATION_DAY_OPTIONS,
+  parseOperationDayIds,
+  formatOperationDaysText,
+} from "../lib/tripFormUtils.js";
 
 const API_BASE = "/api";
 
@@ -46,6 +51,11 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
     }
   }, [isOpen, trip]);
 
+  const selectedDayIds = useMemo(
+    () => parseOperationDayIds(form.operation_days_text),
+    [form.operation_days_text],
+  );
+
   if (!trip) return null;
 
   const handleChange = (e) => {
@@ -72,6 +82,18 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
         ...p,
         sales_ids: ids.includes(sid) ? ids.filter((x) => x !== sid) : [...ids, sid],
       };
+    });
+  };
+
+  const toggleOperationDay = (dayId) => {
+    setForm((p) => {
+      const current = parseOperationDayIds(p.operation_days_text);
+      const next = current.includes(dayId)
+        ? current.filter((id) => id !== dayId)
+        : [...current, dayId];
+      // حافظ على ترتيب أيام الأسبوع
+      const ordered = OPERATION_DAY_OPTIONS.map((d) => d.id).filter((id) => next.includes(id));
+      return { ...p, operation_days_text: formatOperationDaysText(ordered) };
     });
   };
 
@@ -181,16 +203,31 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
                 disabled={isSubmitting}
               />
             </ModalField>
-            <ModalField label="أيام التشغيل" hint="افصل بين الأيام بفاصلة">
-              <input
-                name="operation_days_text"
-                value={form.operation_days_text}
-                onChange={handleChange}
-                className={modalInputClass}
-                disabled={isSubmitting}
-                placeholder="السبت، الأحد، الاثنين"
-              />
-            </ModalField>
+            <div className="sm:col-span-2">
+              <ModalField label="أيام التشغيل (اختياري)" hint="اختياري — اضغطي لاختيار أو إلغاء أي يوم">
+                <div className="flex gap-1.5 flex-wrap justify-end">
+                  {OPERATION_DAY_OPTIONS.map((d) => {
+                    const active = selectedDayIds.includes(d.id);
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => toggleOperationDay(d.id)}
+                        className={`flex flex-col items-center justify-center w-11 h-11 rounded-xl text-xs font-bold border transition-all disabled:opacity-50 ${
+                          active
+                            ? "bg-[#c9a84c] border-[#c9a84c] text-white"
+                            : "bg-white border-gray-200 text-gray-600 hover:border-[#c9a84c]"
+                        }`}
+                      >
+                        <span className="text-sm">{d.short}</span>
+                        <span className="text-[9px] leading-tight">{d.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </ModalField>
+            </div>
           </div>
         </div>
 
@@ -198,10 +235,10 @@ export default function EditOfferedTripModal({ isOpen, onClose, trip, onSuccess,
           <h3 className={sectionTitle}>المواعيد والمالية</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <ModalField label="وقت الانطلاق">
-              <input name="departure_time" type="time" value={form.departure_time} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
+              <input name="departure_time" type="time" value={form.departure_time || ""} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
             </ModalField>
-            <ModalField label="وقت العودة">
-              <input name="return_time" type="time" value={form.return_time} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
+            <ModalField label="وقت العودة" hint={form.return_time ? undefined : "لو فاضي تقدري تكتبيه يدوياً"}>
+              <input name="return_time" type="time" value={form.return_time || ""} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />
             </ModalField>
             <ModalField label="السعر الكلي">
               <input name="total_price" type="number" value={form.total_price} onChange={handleChange} className={modalInputClass} disabled={isSubmitting} />

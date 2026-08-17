@@ -16,19 +16,22 @@ import AssignTripModal from './AssignTripModal';
 import EditOfferedTripModal from './EditOfferedTripModal';
 import TripChangeStatusModal from './trip-details/TripChangeStatusModal';
 import TripChatModal from './TripChatModal';
+import TripDetailModal from './TripDetailModal';
 import { ConfirmModal } from './ui/AppModal';
 import { useGlobalSearch } from '../hooks/useGlobalSearch';
 import { bannerImage } from '../lib/images.js';
 import { filterByGlobalSearch } from '../lib/searchUtils';
 import { saveTripPayment } from "../lib/tripPaymentProofs.js";
+import { isTripCommissionFullyPaid } from "../lib/tripFormUtils.js";
 import { useToast } from '../lib/toast.jsx';
-import { fetchAllTripsForList, fetchOfferedTripsList, normalizeWithoutDriverTrip, fetchTripsHasDriverMap, hasAssignedDriver, deleteTripWithoutDriver, resolveTripCustomerPhone } from "../services/tripService.js";
+import { fetchAllTripsForList, fetchOfferedTripsList, normalizeWithoutDriverTrip, fetchTripsHasDriverMap, hasAssignedDriver, deleteTripWithoutDriver, resolveTripCustomerPhone, resolveTripSalesNames, fetchTripListPageData, TRIP_DRIVER_ASSIGNED_EVENT, mergeTripListsById } from "../services/tripService.js";
 import { usePermissions } from '../hooks/usePermissions.js';
 import { PERMISSIONS } from '../lib/permissions.js';
+import { API_PERM } from '../lib/apiPermissionIds.js';
 import { exportToExcel, tripToExportRow } from '../lib/exportExcel.js';
 import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from '../lib/tripMapLocation.js';
 
-import { assignedTripStatusListBadge, getTripListStatusFilterLabel } from "../lib/tripWithoutStatus.js";
+import { assignedTripStatusListBadge, getTripListStatusFilterLabel, isCancelledTrip } from "../lib/tripWithoutStatus.js";
 import { TRIP_STATUS_OPTIONS } from "../services/tripService.js";
 
 function TripTypeTabs({ active, onChange, driverCount, offeredCount, showDriver, showOffered }) {
@@ -97,6 +100,7 @@ const TripsLog = () => {
     const [assignModal, setAssignModal] = useState({ open: false, tripId: null, tripTotalPrice: "" });
     const [chatModal, setChatModal] = useState({ open: false, tripId: null, tripLabel: "", trip: null });
     const [deleteModal, setDeleteModal] = useState({ open: false, trip: null });
+    const [detailModal, setDetailModal] = useState({ open: false, tripId: null });
     const [isDeletingTrip, setIsDeletingTrip] = useState(false);
     const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
     const [statusTrip, setStatusTrip] = useState(null);
@@ -113,20 +117,20 @@ const TripsLog = () => {
     const [statusFilter, setStatusFilter] = useState("");
     const [driverStatusMap, setDriverStatusMap] = useState({});
     const { searchQuery } = useGlobalSearch();
-    const { can } = usePermissions();
+    const { can, canId } = usePermissions();
     const toast = useToast();
-    const canEdit = can(PERMISSIONS.TRIPS_EDIT);
     const canExport = can(PERMISSIONS.TRIPS_EXPORT);
-    const canAddPayment = can(PERMISSIONS.TRIPS_PAYMENT_ADD);
-    const canChangeStatus = can(PERMISSIONS.TRIPS_STATUS_CHANGE);
-    const canViewDetails = can(PERMISSIONS.TRIPS_VIEW_DETAILS);
-    const canDriverTab = can(PERMISSIONS.TRIPS_DRIVER_TAB);
-    const canOfferedTab = can(PERMISSIONS.TRIPS_OFFERED_TAB);
-    const canAdsEdit = can(PERMISSIONS.TRIPS_ADS_EDIT);
+    const canDriverAddPayment = canId(API_PERM.ADD_PAYMENT);
+    const canDriverEdit = canId(API_PERM.UPDATE_TRIP);
+    const canDriverChangeStatus = canId(API_PERM.UPDATE_TRIP);
+    const canDriverViewDetails = canId(API_PERM.TRIP_DETAILS);
+    const canDriverTab = canId(API_PERM.TRIPS_WITH_DRIVER_TAB) || can(PERMISSIONS.TRIPS_DRIVER_TAB);
+    const canOfferedTab = canId(API_PERM.OFFERED_TRIPS_TAB) || can(PERMISSIONS.TRIPS_OFFERED_TAB);
+    const canAdsEdit = canId(API_PERM.TRIP_EDIT_OFFERED) || can(PERMISSIONS.TRIPS_LIST_OFFERED_EDIT);
     const canAdsPublish = can(PERMISSIONS.TRIPS_ADS_PUBLISH);
-    const canAdsDelete = can(PERMISSIONS.TRIPS_ADS_DELETE);
-    const canOfferedAssign = can(PERMISSIONS.TRIPS_OFFERED_ASSIGN);
-    const canOfferedChat = can(PERMISSIONS.TRIPS_OFFERED_CHAT);
+    const canAdsDelete = canId(API_PERM.TRIP_DELETE_OFFERED) || can(PERMISSIONS.TRIPS_LIST_OFFERED_DELETE);
+    const canOfferedAssign = canId(API_PERM.TRIP_ASSIGN) || can(PERMISSIONS.TRIPS_LIST_OFFERED_ASSIGN);
+    const canOfferedChat = canId(API_PERM.TRIP_CHAT) || can(PERMISSIONS.TRIPS_LIST_OFFERED_CHAT);
     const canOfferedEdit = canAdsEdit;
     const canOfferedPublish = canAdsPublish;
 
@@ -186,22 +190,28 @@ const TripsLog = () => {
         );
     }, [searchFilteredOfferedTrips, statusFilter]);
 
-    const totalTripsCount = useMemo(
-        () => filteredTrips.length + filteredOfferedTrips.length,
-        [filteredTrips, filteredOfferedTrips]
-    );
+    const totalTripsCount = useMemo(() => {
+        let count = 0;
+        if (canDriverTab) count += filteredTrips.length;
+        if (canOfferedTab) count += filteredOfferedTrips.length;
+        return count;
+    }, [canDriverTab, canOfferedTab, filteredTrips, filteredOfferedTrips]);
+
+    useEffect(() => {
+        if (activeList === "driver" && !canDriverTab) setActiveList(null);
+        if (activeList === "offered" && !canOfferedTab) setActiveList(null);
+    }, [activeList, canDriverTab, canOfferedTab]);
 
     // جلب الرحلات من API
-    const fetchTrips = async ({ silent = false } = {}) => {
+    const fetchTrips = async ({ silent = false, retryHasDriver = false } = {}) => {
         if (!silent) setTripsLoading(true);
         setTripsError(null);
         try {
-            const [list, offered] = await Promise.all([
-                fetchAllTripsForList(),
-                fetchOfferedTripsList().catch(() => []),
-            ]);
-            setTrips(list);
-            setOfferedTrips(offered);
+            const { assignedTrips, offeredTrips: openOffered, driverStatusMap: map } =
+                await fetchTripListPageData({ retryHasDriver });
+            setTrips(assignedTrips);
+            setOfferedTrips(openOffered);
+            setDriverStatusMap(map);
         } catch (err) {
             setTripsError(err.message);
         } finally {
@@ -216,9 +226,43 @@ const TripsLog = () => {
 
     // Refresh when a trip is assigned from CreateTripPage
     useEffect(() => {
-        const handler = () => fetchTrips();
+        const handler = (e) => fetchTrips({
+            silent: true,
+            retryHasDriver: Boolean(e?.detail?.afterAssign),
+        });
         window.addEventListener('trips-list-refresh', handler);
         return () => window.removeEventListener('trips-list-refresh', handler);
+    }, []);
+
+    useEffect(() => {
+        const showAssigned = () => {
+            if (canDriverTab) setActiveList("driver");
+        };
+        window.addEventListener("trips-list-show-assigned", showAssigned);
+        return () => window.removeEventListener("trips-list-show-assigned", showAssigned);
+    }, [canDriverTab]);
+
+    useEffect(() => {
+        const onAssigned = (e) => {
+            const { tripId, driverId, driver } = e?.detail ?? {};
+            if (tripId == null || tripId === "") return;
+            const id = String(tripId);
+            setOfferedTrips((prevOffered) => {
+                const match = prevOffered.find((t) => String(t.id) === id);
+                if (!match) return prevOffered;
+                const promoted = normalizeWithoutDriverTrip({
+                    ...match,
+                    driver_id: driverId ?? match.driver_id,
+                    driver: driver ?? match.driver ?? (driverId ? { id: driverId } : null),
+                });
+                setTrips((prevAssigned) => mergeTripListsById(prevAssigned, [promoted]));
+                setDriverStatusMap((prev) => ({ ...prev, [id]: true }));
+                return prevOffered.filter((t) => String(t.id) !== id);
+            });
+            fetchTrips({ silent: true, retryHasDriver: true });
+        };
+        window.addEventListener(TRIP_DRIVER_ASSIGNED_EVENT, onAssigned);
+        return () => window.removeEventListener(TRIP_DRIVER_ASSIGNED_EVENT, onAssigned);
     }, []);
 
     useEffect(() => {
@@ -283,7 +327,7 @@ const TripsLog = () => {
         const commission = commissionVal ? `${Number(commissionVal).toLocaleString("ar-SA")} ر.س` : "—";
         const amountPaid = trip.amount_paid ? `${Number(trip.amount_paid).toLocaleString("ar-SA")} ر.س` : "—";
         const tripDate = trip.trip_date ? new Date(trip.trip_date).toLocaleDateString("ar-SA") : "—";
-        const salesNames = trip.sales?.map((s) => s.name).join("، ") ?? "—";
+        const salesNames = resolveTripSalesNames(trip);
         const region = trip.region ?? "—";
         const customerPhone = resolveTripCustomerPhone(trip);
         const available = variant === "offered" ? isTripAvailable(trip) : false;
@@ -400,7 +444,7 @@ const TripsLog = () => {
                 <div className="bg-gray-50/50 p-4 border-l border-gray-100 flex flex-col gap-2 justify-center w-full md:w-44 text-center">
                     <span className="text-xs font-semibold text-gray-400 mb-1 block">الإجراءات</span>
 
-                    {variant === "driver" && canAddPayment && (
+                    {variant === "driver" && canDriverAddPayment && !isCancelledTrip(trip) && !isTripCommissionFullyPaid(trip) && (
                             <button
                                 onClick={() => { setSelectedTripId(trip.id); setIsPaymentModalOpen(true); }}
                                 className="flex items-center justify-center gap-1 bg-[#474747] text-white text-xs py-1.5 px-3 rounded hover:bg-black transition-colors"
@@ -408,7 +452,7 @@ const TripsLog = () => {
                                 <Plus className="w-3.5 h-3.5" /> اضافة دفعه
                             </button>
                     )}
-                    {variant === "driver" && canChangeStatus && (
+                    {variant === "driver" && canDriverChangeStatus && !isCancelledTrip(trip) && (
                             <button
                                 onClick={() => { setStatusTrip(trip); setIsStatusModalOpen(true); }}
                                 className="flex items-center justify-center gap-1 bg-white border border-gray-300 text-gray-700 text-xs py-1.5 px-3 rounded hover:bg-gray-50 transition-colors"
@@ -416,7 +460,7 @@ const TripsLog = () => {
                                 <RefreshCw className="w-3.5 h-3.5 text-gray-400" /> تغيير الحالة
                             </button>
                     )}
-                    {variant === "driver" && canEdit && (
+                    {variant === "driver" && canDriverEdit && (
                             <button
                                 onClick={() => handleEditClick(trip)}
                                 className="flex items-center justify-center gap-1 bg-white border border-gray-300 text-gray-700 text-xs py-1.5 px-3 rounded hover:bg-gray-50 transition-colors"
@@ -427,6 +471,14 @@ const TripsLog = () => {
 
                     {variant === "offered" && (
                         <>
+                            <button
+                                type="button"
+                                onClick={() => setDetailModal({ open: true, tripId: trip.id })}
+                                className="flex items-center justify-center gap-1 bg-white border border-gray-300 text-gray-700 text-xs py-1.5 px-3 rounded hover:bg-gray-50 transition-colors"
+                            >
+                                <Eye className="w-3.5 h-3.5 text-gray-400" /> تفاصيل
+                            </button>
+
                             {canOfferedAssign && (
                                 <button
                                     type="button"
@@ -486,7 +538,7 @@ const TripsLog = () => {
                         </>
                     )}
 
-                    {variant === "driver" && canViewDetails && (
+                    {variant === "driver" && canDriverViewDetails && (
                         <Link
                             to={`/trips/${trip.id}`}
                             className="flex items-center justify-center gap-1 bg-white border border-gray-300 text-gray-700 text-xs py-1.5 px-3 rounded hover:bg-gray-50 transition-colors no-underline"
@@ -677,20 +729,24 @@ const TripsLog = () => {
                 onClose={() => setAssignModal({ open: false, tripId: null, tripTotalPrice: "" })}
                 onSuccess={(result) => {
                     const tripId = assignModal.tripId;
+                    setAssignModal({ open: false, tripId: null, tripTotalPrice: "" });
+                    if (result?.pendingApproval) {
+                        fetchTrips({ silent: true });
+                        return;
+                    }
                     const driverId = result?.driver_id ?? result?.data?.driver_id;
                     const driver = result?.driver ?? result?.data?.driver;
-                    setAssignModal({ open: false, tripId: null, tripTotalPrice: "" });
-                    setDriverStatusMap((prev) => ({ ...prev, [String(tripId)]: true }));
-                    setOfferedTrips((prev) => prev.map((t) => {
-                        if (String(t.id) !== String(tripId)) return t;
-                        return {
-                            ...t,
-                            driver_id: driverId ?? driver?.id ?? t.driver_id,
-                            driver: driver ?? (driverId ? { id: driverId } : t.driver),
-                        };
-                    }));
+                    if (driverId || driver) {
+                        setDriverStatusMap((prev) => ({ ...prev, [String(tripId)]: true }));
+                    }
                     fetchTrips({ silent: true });
                 }}
+            />
+
+            <TripDetailModal
+                isOpen={detailModal.open}
+                tripId={detailModal.tripId}
+                onClose={() => setDetailModal({ open: false, tripId: null })}
             />
 
             <TripChatModal

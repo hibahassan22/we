@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "./ui/AppModal";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -88,7 +89,7 @@ export default function NotificationsPanel() {
           : {}),
       };
 
-      const r = await fetch(`${BASE}/notifications/drivers/send`, {
+      const r = await trackedFetch(`${BASE}/notifications/drivers/send`, {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify(payload),

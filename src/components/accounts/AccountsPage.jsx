@@ -11,10 +11,13 @@ import { fetchApprovedPayments, normalizeApprovedPayment, resolveDriverIdForTrip
 import { fetchMergedApprovedRefunds } from "../../services/refundService";
 import { fetchAllDrivers } from "../../services/driverSaleChatService.js";
 import { fetchBanks } from "../../services/bankService.js";
-import { buildApprovalLookups } from "../../lib/approvalChangeDisplay.js";
+import { fetchSalesList } from "../../services/salesService.js";
+import { fetchPlatformAccounts } from "../../services/platformAccountsService.js";
+import { buildApprovalLookups, enrichPaymentRequestLookups } from "../../lib/approvalChangeDisplay.js";
 import RefundHandleModal from "../approvals/RefundHandleModal";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import { useToast } from "../../lib/toast.jsx";
+import { trackedFetch } from "../../lib/trackedApi.js";
 import {
   getAllAccountMeta,
   enrichUserWithAccount,
@@ -44,6 +47,39 @@ const fmtDate = (v) => {
   const d = new Date(String(v).replace(" ", "T"));
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-GB");
 };
+
+function paymentDateKey(v) {
+  if (!v) return "";
+  const d = new Date(String(v).replace(" ", "T"));
+  if (Number.isNaN(d.getTime())) {
+    const s = String(v).trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "";
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function FilterSelect({ label, value, onChange, children }) {
+  return (
+    <div className="flex flex-col gap-1.5 min-w-[140px] flex-1">
+      <label className="text-xs text-gray-500 font-semibold">{label}</label>
+      <div className="relative">
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700"
+        >
+          {children}
+        </select>
+        <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+          </svg>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function SummaryCard({ label, value, icon }) {
   return (
@@ -203,10 +239,10 @@ function PaymentCard({ p, onOpenDriver, onOpenTrip }) {
   );
 }
 
-function PaymentsTab({ payments, loading, onOpenDriver, onOpenTrip }) {
+function PaymentsTab({ payments, loading, onOpenDriver, onOpenTrip, emptyText }) {
   if (loading) return <LoadingBlock />;
   if (!payments.length) {
-    return <EmptyBlock text="لا توجد دفعات معتمدة حالياً" />;
+    return <EmptyBlock text={emptyText || "لا توجد دفعات معتمدة حالياً"} />;
   }
 
   return (
@@ -402,7 +438,7 @@ function ExpensesTab({ expenses, loading, onRefresh }) {
     }
     setSaving(true);
     try {
-      const res = await fetch(`${BASE}/expenses`, {
+      const res = await trackedFetch(`${BASE}/expenses`, {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -517,6 +553,10 @@ export default function AccountsPage() {
   const activeTab = TABS.some((t) => t.id === tab) ? tab : "payments";
   const { searchQuery } = useGlobalSearch();
   const toast = useToast();
+  const [filterDriver, setFilterDriver] = useState("");
+  const [filterDate, setFilterDate] = useState("");
+  const [filterEmployee, setFilterEmployee] = useState("");
+  const [filterMethod, setFilterMethod] = useState("");
 
   const [summary, setSummary] = useState(null);
   const [monthlyReport, setMonthlyReport] = useState(null);
@@ -527,28 +567,51 @@ export default function AccountsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [sum, report, refundsData, paymentsData, driversList, banksList] = await Promise.all([
+      const [sum, report, refundsData, paymentsData, driversList, banksList, salesList, accountsList] =
+        await Promise.all([
         fetchAccountsSummary(),
         fetchMonthlyReport().catch(() => null),
         fetchMergedApprovedRefunds().catch(() => []),
         fetchApprovedPayments().catch(() => []),
         fetchAllDrivers().catch(() => []),
         fetchBanks().catch(() => []),
+        fetchSalesList().catch(() => []),
+        fetchPlatformAccounts().catch(() => []),
       ]);
+      const paymentsRaw = Array.isArray(paymentsData) ? paymentsData : [];
       const lookups = {
-        ...buildApprovalLookups({ drivers: driversList, banks: banksList }),
+        ...buildApprovalLookups({
+          sales: salesList,
+          drivers: driversList,
+          banks: banksList,
+          accounts: accountsList,
+        }),
         driverRecords: new Map((driversList ?? []).map((d) => [String(d.id), d])),
       };
+      await enrichPaymentRequestLookups(paymentsRaw, lookups);
 
       setSummary(sum);
       setMonthlyReport(report);
       setRefunds(refundsData);
       const normalizedPayments = await Promise.all(
-        (paymentsData ?? []).map(async (item) => {
+        paymentsRaw.map(async (item) => {
           let p = normalizeApprovedPayment(item, lookups);
           if (!p.driverId && p.tripId) {
-            const did = await resolveDriverIdForTrip(p.tripId).catch(() => null);
-            if (did) p = { ...p, driverId: did };
+            const did = await resolveDriverIdForTrip(p.tripId, item).catch(() => null);
+            if (did) {
+              const d = lookups.driverRecords?.get(String(did));
+              p = {
+                ...p,
+                driverId: did,
+                driverName: p.driverName !== "—" && p.driverName
+                  ? p.driverName
+                  : ([d?.name, d?.last_name].filter(Boolean).join(" ").trim() || p.driverName),
+                driverPhone: p.driverPhone || String(d?.phone ?? "").trim(),
+              };
+            }
+          } else if (p.driverId && !p.driverPhone) {
+            const d = lookups.driverRecords?.get(String(p.driverId));
+            if (d?.phone) p = { ...p, driverPhone: String(d.phone).trim() };
           }
           return p;
         }),
@@ -610,20 +673,56 @@ export default function AccountsPage() {
     });
   }, [summary, financeById]);
 
-  const filteredPayments = filterByGlobalSearch(payments, searchQuery, (p) => [
-    p.driverName,
-    p.driverId,
-    p.notes,
-    String(p.amount),
-    String(p.tripId),
-    p.fromAccount,
-    p.toAccount,
-    p.transferMethod,
-    p.transferMethodLabel,
-    p.senderName,
-    p.receiverName,
-    ...(p.detailRows ?? []).map((r) => `${r.label} ${r.value}`),
-  ]);
+  const paymentDriverOptions = useMemo(
+    () => [...new Set(payments.map((p) => p.driverName).filter((n) => n && n !== "—"))].sort((a, b) => a.localeCompare(b, "ar")),
+    [payments],
+  );
+  const paymentEmployeeOptions = useMemo(() => {
+    const names = new Set();
+    payments.forEach((p) => {
+      if (p.createdByName) names.add(p.createdByName);
+      if (p.approvedByName) names.add(p.approvedByName);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b, "ar"));
+  }, [payments]);
+  const paymentMethodOptions = useMemo(() => {
+    const methods = new Set();
+    payments.forEach((p) => {
+      const label = p.transferMethodLabel || p.transferMethod;
+      if (label) methods.add(label);
+    });
+    return [...methods].sort((a, b) => a.localeCompare(b, "ar"));
+  }, [payments]);
+
+  const filteredPayments = useMemo(() => {
+    // فلترة الدفعات: سائق / تاريخ / موظف / طريقة التحويل
+    return payments.filter((p) => {
+      if (filterDriver && p.driverName !== filterDriver) return false;
+      if (filterDate) {
+        const key = paymentDateKey(p.paymentDate) || paymentDateKey(p.createdAt);
+        if (key !== filterDate) return false;
+      }
+      if (filterEmployee) {
+        const empOk =
+          p.createdByName === filterEmployee
+          || p.approvedByName === filterEmployee;
+        if (!empOk) return false;
+      }
+      if (filterMethod) {
+        const method = p.transferMethodLabel || p.transferMethod || "";
+        if (method !== filterMethod) return false;
+      }
+      return true;
+    });
+  }, [payments, filterDriver, filterDate, filterEmployee, filterMethod]);
+
+  const hasPaymentFilters = Boolean(filterDriver || filterDate || filterEmployee || filterMethod);
+  const clearPaymentFilters = () => {
+    setFilterDriver("");
+    setFilterDate("");
+    setFilterEmployee("");
+    setFilterMethod("");
+  };
   const filteredAccounts = filterByGlobalSearch(accountsList, searchQuery, (a) => [
     a.accountName,
     a.accountPhoneDisplay,
@@ -744,12 +843,67 @@ export default function AccountsPage() {
       />
 
       {activeTab === "payments" && (
-        <PaymentsTab
-          payments={filteredPayments}
-          loading={loading}
-          onOpenDriver={(id) => navigate(`/drivers/${id}`)}
-          onOpenTrip={(id) => navigate(`/trips/${id}`)}
-        />
+        <div className="space-y-3">
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="px-4 sm:px-5 py-3 border-b border-gray-100 flex flex-wrap items-end gap-3">
+              <FilterSelect label="السائق" value={filterDriver} onChange={setFilterDriver}>
+                <option value="">الكل</option>
+                {paymentDriverOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </FilterSelect>
+
+              <div className="flex flex-col gap-1.5 min-w-[140px] flex-1">
+                <label className="text-xs text-gray-500 font-semibold">التاريخ</label>
+                <input
+                  type="date"
+                  value={filterDate}
+                  onChange={(e) => setFilterDate(e.target.value)}
+                  className="w-full h-9 border border-gray-200 rounded-xl px-3 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-gray-700"
+                  dir="ltr"
+                />
+              </div>
+
+              <FilterSelect label="الموظف" value={filterEmployee} onChange={setFilterEmployee}>
+                <option value="">الكل</option>
+                {paymentEmployeeOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </FilterSelect>
+
+              <FilterSelect label="طريقة التحويل" value={filterMethod} onChange={setFilterMethod}>
+                <option value="">الكل</option>
+                {paymentMethodOptions.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </FilterSelect>
+
+              {hasPaymentFilters && (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs text-transparent select-none">.</label>
+                  <button
+                    type="button"
+                    onClick={clearPaymentFilters}
+                    className="h-9 px-3 rounded-xl text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 transition-colors whitespace-nowrap"
+                  >
+                    مسح الفلاتر
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+          <PaymentsTab
+            payments={filteredPayments}
+            loading={loading}
+            onOpenDriver={(id) => navigate(`/drivers/${id}`)}
+            onOpenTrip={(id) => navigate(`/trips/${id}`)}
+            emptyText={
+              hasPaymentFilters
+                ? "لا توجد دفعات مطابقة للفلاتر"
+                : "لا توجد دفعات معتمدة حالياً"
+            }
+          />
+        </div>
       )}
       {activeTab === "employees" && <AccountsTab accounts={filteredAccounts} loading={loading} />}
       {activeTab === "refunds" && <RefundsTab refunds={filteredRefunds} loading={loading} onRefresh={load} />}

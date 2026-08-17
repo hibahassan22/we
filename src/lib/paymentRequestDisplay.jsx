@@ -33,24 +33,43 @@ function firstNonEmpty(...vals) {
 }
 
 export function resolvePaymentCreatedBy(item, lookups = null) {
-  return resolveRequestSubmitter(item, lookups);
+  const salesByKey = lookups?.salesById ?? null;
+  const fromActor = resolvePaymentActorName(item, salesByKey, lookups);
+  if (fromActor) return fromActor;
+  const sub = resolveRequestSubmitter(item, lookups);
+  if (!sub || sub === "—") return "";
+  if (/^موظف #/.test(String(sub))) return "";
+  return sub;
 }
 
 /** مقدّم الطلب — سطر موحّد في مركز الموافقات والحسابات */
-export function RequestSubmitterLine({ name, source, className = "text-sm text-gray-600 text-right" }) {
+export function RequestSubmitterLine({
+  name,
+  source,
+  account,
+  className = "text-sm text-gray-600 text-right",
+}) {
   const who = name && name !== "—" ? name : null;
+  const acct = account && account !== "—" ? account : null;
   return (
-    <p className={className}>
-      <span className="text-gray-500">مقدّم الطلب : </span>
-      {who ? (
-        <>
-          <span className="font-medium text-gray-800">{who}</span>
-          {source ? <span className="text-gray-500 text-xs mr-1"> — {source}</span> : null}
-        </>
-      ) : (
-        <span className="text-gray-400">غير مسجّل</span>
-      )}
-    </p>
+    <div className={className}>
+      <p>
+        <span className="text-gray-500">مقدّم الطلب : </span>
+        {who ? (
+          <>
+            <span className="font-medium text-gray-800">{who}</span>
+            {source ? <span className="text-gray-500 text-xs mr-1"> — {source}</span> : null}
+          </>
+        ) : (
+          <span className="text-gray-400">غير مسجّل</span>
+        )}
+      </p>
+      {acct ? (
+        <p className="text-xs text-gray-500 mt-0.5">
+          الأكونت : <span className="font-medium text-gray-800">{acct}</span>
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -63,9 +82,157 @@ export function resolvePaymentApprovedBy(item) {
   );
 }
 
+function safeLabelString(value) {
+  if (value == null) return "";
+  if (typeof value === "object") {
+    return safeLabelString(value.name ?? value.full_name ?? value.fullName);
+  }
+  const s = String(value).trim();
+  if (s === "[object Object]") return "";
+  return s;
+}
+
+/** ليس اسماً معروضاً (معرّف موظف أو رقم حساب طويل) */
+export function isOpaqueActorOrAccountLabel(value) {
+  const s = safeLabelString(value);
+  if (!s || s === "—") return true;
+  if (/^موظف #\d+$/.test(s)) return true;
+  if (/^abc[a-z0-9]{4,}$/i.test(s)) return true;
+  const compact = s.replace(/\s/g, "");
+  const digits = compact.replace(/\D/g, "");
+  if (digits.length >= 8 && digits.length >= compact.length * 0.85) return true;
+  return false;
+}
+
+function displayNameFromSalesKey(raw, salesByKey) {
+  const s = safeLabelString(raw);
+  if (!s) return "";
+  const fromMap = salesByKey?.get?.(s);
+  if (fromMap) return fromMap;
+  if (!isOpaqueActorOrAccountLabel(s)) return s;
+  return "";
+}
+
+/** اسم الموظف الذي نفّذ إضافة الدفعة/الإسناد — معرّف واحد (sales_id / sale_id) وليس كل موظفي الرحلة */
+export function resolvePaymentActorName(payment, salesByKey, _lookups = null) {
+  if (!payment || typeof payment !== "object") return "";
+
+  for (const key of [
+    "sales_id",
+    "sale_id",
+    "employee_id",
+    "created_by_id",
+    "user_id",
+    "added_by_id",
+    "approved_by_id",
+    "performed_by_id",
+  ]) {
+    const id = payment[key];
+    if (id == null || id === "") continue;
+    const n = salesByKey?.get(String(id));
+    if (n) return n;
+  }
+
+  for (const key of [
+    "employee_name",
+    "employeeName",
+    "performed_by_name",
+    "created_by_name",
+    "approved_by_name",
+    "sales_name",
+    "added_by_name",
+  ]) {
+    const apiName = safeLabelString(payment[key]);
+    if (!apiName) continue;
+    const fromMap = displayNameFromSalesKey(apiName, salesByKey);
+    if (fromMap) return fromMap;
+  }
+
+  const saleObj = payment.sale ?? payment.created_by ?? payment.approved_by ?? payment.sales;
+  if (saleObj && typeof saleObj === "object" && !Array.isArray(saleObj)) {
+    const id = saleObj.id ?? saleObj.sales_id ?? saleObj.sale_id;
+    if (id != null && id !== "") {
+      const fromId = salesByKey?.get(String(id));
+      if (fromId) return fromId;
+    }
+    const name = safeLabelString(saleObj.name ?? saleObj.full_name);
+    if (name && !isOpaqueActorOrAccountLabel(name)) return name;
+  }
+
+  return "";
+}
+
+/** أكونت المنصة — فقط ما أرسله الـ API (account_id / account_name) وليس استنتاجاً من عضوية الموظف */
+export function resolvePaymentRecordAccountName(payment, accountsByKey) {
+  if (!payment || typeof payment !== "object") return "";
+
+  const direct = safeLabelString(
+    payment.account_name
+    ?? payment.platform_account_name
+    ?? payment.account?.name,
+  );
+  if (direct && !isOpaqueActorOrAccountLabel(direct)) return direct;
+
+  const aid = payment.account_id ?? payment.platform_account_id ?? payment.account?.id;
+  if (aid != null && aid !== "") {
+    const n = accountsByKey?.get(String(aid));
+    if (n) return n;
+  }
+
+  return "";
+}
+
+/** اسم أكونت المنصة الذي نُفِّذت منه العملية (وليس رقم الحساب) */
+export function resolvePaymentPlatformAccountName(payment, accountsByKey, saleToAccountName) {
+  const strict = resolvePaymentRecordAccountName(payment, accountsByKey);
+  if (strict) return strict;
+
+  if (!payment || typeof payment !== "object") return "";
+
+  for (const key of ["sales_id", "sale_id", "created_by_id", "user_id", "employee_id"]) {
+    const sid = payment[key];
+    if (sid == null || sid === "") continue;
+    const acc = saleToAccountName?.get(String(sid));
+    if (acc) return acc;
+  }
+
+  const acctNum = safeLabelString(payment.from_account ?? payment.account_number);
+  if (acctNum && accountsByKey?.get(acctNum)) return accountsByKey.get(acctNum);
+
+  return "";
+}
+
 /** سطر تفاصيل عربي: التسمية والقيمة معاً على اليمين */
-export function PaymentDetailLine({ label, value, highlight = false }) {
-  if (value == null || value === "") return null;
+export function PaymentDetailLine({ label, value, highlight = false, isImage = false }) {
+  if (value == null || value === "" || value === "—") return null;
+
+  const looksLikeImage =
+    isImage
+    || (typeof value === "string"
+      && (/^https?:\/\//i.test(value) || value.startsWith("data:image") || value.startsWith("blob:"))
+      && /\.(png|jpe?g|gif|webp|bmp)(\?|$)/i.test(value.split("?")[0]));
+
+  if (looksLikeImage) {
+    return (
+      <div className="pt-2 text-right space-y-2">
+        <p className="text-sm text-gray-500">{label} :</p>
+        <a
+          href={value}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block"
+          title="فتح الصورة"
+        >
+          <img
+            src={value}
+            alt={label}
+            className="max-h-40 max-w-full rounded-lg border border-gray-200 object-contain bg-white"
+          />
+        </a>
+      </div>
+    );
+  }
+
   return (
     <p
       className={`text-sm text-right leading-relaxed ${
@@ -121,9 +288,13 @@ export function buildPaymentDetailRows(item, lookups = null) {
   };
 
   const paymentKind = paymentTypeDetailLabel(receiver, paymentType);
+  const paidAmount = Number(item.paid_amount ?? item.amount_paid ?? 0);
+  const paidOk = Number.isFinite(paidAmount) ? paidAmount : 0;
+  const hideCompanyReceiver = receiver === "company" && paidOk <= 0;
+
   if (paymentKind) {
     push("نوع الدفعة", paymentKind);
-  } else if (receiver) {
+  } else if (receiver && !hideCompanyReceiver) {
     push("نوع المستلم", PAYMENT_RECEIVER_LABELS[receiver] ?? item.receiver_type);
   }
 
@@ -132,7 +303,7 @@ export function buildPaymentDetailRows(item, lookups = null) {
 
   push("اسم المرسل", item.sender_name);
 
-  if (receiver === "company" && transferMethod) {
+  if (receiver === "company" && !hideCompanyReceiver && transferMethod) {
     push("طريقة التحويل", PAYMENT_TRANSFER_LABELS[transferMethod] ?? item.transfer_method);
     if (transferMethod === "bank_transfer") {
       pushAccounts(rows, push, item);
@@ -148,25 +319,6 @@ export function buildPaymentDetailRows(item, lookups = null) {
 
   if (receiver === "wallet") {
     push("طريقة التحويل", "رصيد السائق / المحفظة");
-    const driverObj = item.driver;
-    const driverLabel =
-      driverObj && typeof driverObj === "object"
-        ? [driverObj.name, driverObj.last_name].filter(Boolean).join(" ").trim()
-        : null;
-    push(
-      "إلى حساب",
-      firstNonEmpty(
-        item.to_account,
-        driverLabel ? `محفظة السائق — ${driverLabel}` : null,
-        item.receiver_name,
-        "محفظة السائق",
-      ),
-    );
-    push(
-      "من حساب",
-      firstNonEmpty(item.from_account, item.account_number, "حساب الشركة"),
-    );
-    pushBank(rows, push, item, lookups);
     if (item.wallet_balance != null && item.wallet_balance !== "") {
       push("رصيد المحفظة (بعد الدفعة)", `${fmtMoney(item.wallet_balance)} ر.س`);
     }

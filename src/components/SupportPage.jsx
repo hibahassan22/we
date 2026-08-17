@@ -19,8 +19,9 @@ import {
   upsertTripChatListFromMessage,
 } from "../services/tripChatService.js";
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
-import { appendUniqueMessage } from "../lib/chatRealtime.js";
+import { appendUniqueMessage, applyReadReceiptToMessages } from "../lib/chatRealtime.js";
 import { useTripChatRealtime, useTripChatListRealtime } from "../hooks/useChatRealtime.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -54,7 +55,7 @@ const NoteModal = ({ isOpen, onClose, ticketId, onSaved }) => {
     if (!note.trim()) return;
     setSaving(true);
     try {
-      await fetch(`${BASE}/tickets/${ticketId}/note`, {
+      await trackedFetch(`${BASE}/tickets/${ticketId}/note`, {
         method: "POST",
         headers: { "Content-Type":"application/json" },
         body: JSON.stringify({ note })
@@ -143,7 +144,7 @@ const TicketModal = ({ isOpen, onClose, ticket, onSaved, drivers }) => {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await fetch(
+      const res = await trackedFetch(
         isEditing ? `${BASE}/tickets/${ticket.id}` : `${BASE}/tickets`,
         {
           method:  isEditing ? "PUT" : "POST",
@@ -435,19 +436,23 @@ export default function SupportPage() {
       setMessages((prev) => appendUniqueMessage(prev, msg));
     }, []),
     activeTab === "live" && Boolean(selectedTripId),
+    {
+      messages,
+      onRead: (receipt) => {
+        setMessages((prev) => applyReadReceiptToMessages(prev, receipt));
+      },
+    },
   );
 
-  const chatTripIds = useMemo(() => chats.map((c) => c.tripId), [chats]);
-
   useTripChatListRealtime(
-    chatTripIds,
+    chats,
     useCallback((incoming) => {
       setChats((prev) => upsertTripChatListFromMessage(prev, incoming, {
         myId,
         activeTripId: activeTab === "live" ? selectedTripId : null,
       }));
     }, [myId, activeTab, selectedTripId]),
-    activeTab === "live" && chatTripIds.length > 0,
+    activeTab === "live" && chats.length > 0,
   );
 
   useEffect(() => {
@@ -493,7 +498,7 @@ export default function SupportPage() {
     setDeleteLoading(true);
     const ticketId = deleteModal.ticketId;
     try {
-      const res = await fetch(`${BASE}/tickets/${ticketId}`, {
+      const res = await trackedFetch(`${BASE}/tickets/${ticketId}`, {
         method: "DELETE",
         headers: { Accept: "application/json" },
       });

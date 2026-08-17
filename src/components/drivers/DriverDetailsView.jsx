@@ -20,11 +20,22 @@ import {
 } from "../../lib/driverMedia";
 import { statusButtonClass, isSameDriverStatus, resolveDriverStatusId } from "../../lib/driverStatuses";
 import { getDriverBankingData } from "../../lib/driverBanking.js";
+import { isTripCommissionFullyPaid } from "../../lib/tripFormUtils.js";
 import { usePermissions } from "../../hooks/usePermissions.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { exportToExcel } from "../../lib/exportExcel.js";
 import ExportColumnsModal from "../ExportColumnsModal.jsx";
+import ColVisibilityToggle from "../ui/ColVisibilityToggle.jsx";
 import DriverWalletWithdrawModal from "./DriverWalletWithdrawModal.jsx";
+import { fetchSalesList, buildSalesNameByKey } from "../../services/salesService.js";
+import { fetchPlatformAccounts } from "../../services/platformAccountsService.js";
+import {
+  buildPlatformAccountNameById,
+  resolveActivityLogActorDisplay,
+} from "../../lib/activityLogActor.js";
+import ActivityLogActorMeta from "../activity/ActivityLogActorMeta.jsx";
+import { fetchDriverPaymentsReport } from "../../services/driverPaymentsReportService.js";
+import { tripStatusDisplayBadge, isCancelledTrip } from "../../lib/tripWithoutStatus.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -110,6 +121,7 @@ const DRIVER_ACTIVITY_COLS = [
   { key: "date",        label: "التاريخ" },
   { key: "tripId",      label: "رقم الرحلة" },
   { key: "byName",      label: "بواسطة" },
+  { key: "accountName", label: "الأكونت" },
 ];
 
 const DRIVER_VIOLATIONS_COLS = [
@@ -242,12 +254,12 @@ const TRIP_STATUS = {
 };
 
 const STATUS_SUMMARY_ORDER = [
-  { key: "completed", label: "مكتملة", cardCls: "text-green-600" },
+  { key: "completed", label: "تمت", cardCls: "text-green-600" },
   { key: "cancelled", label: "ملغية", cardCls: "text-red-600" },
   { key: "terminated", label: "متكنسلة", cardCls: "text-rose-700" },
-  { key: "in_progress", label: "قيد التنفيذ", cardCls: "text-blue-600" },
-  { key: "pending", label: "معلقة", cardCls: "text-gray-600" },
-  { key: "offered", label: "معروضة", cardCls: "text-amber-600" },
+  { key: "in_progress", label: "نشط", cardCls: "text-blue-600" },
+  { key: "on_hold", label: "معلقة", cardCls: "text-amber-600" },
+  { key: "offered", label: "معروضة", cardCls: "text-gray-600" },
 ];
 
 function normalizeTripStatusKey(raw) {
@@ -264,13 +276,12 @@ function normalizeTripStatusKey(raw) {
 }
 
 const tripStatusInfo = (s) => {
-  const key = normalizeTripStatusKey(s);
-  const known = STATUS_SUMMARY_ORDER.find((x) => x.key === key);
-  if (known) {
-    const base = TRIP_STATUS[key] || TRIP_STATUS.pending;
-    return { label: known.label, cls: base.cls, key };
-  }
-  return TRIP_STATUS[s] || { label: s || "أخرى", cls: "bg-gray-200 text-gray-600", key: "other" };
+  const badge = tripStatusDisplayBadge(s);
+  return {
+    label: badge.label,
+    cls: `${badge.color} text-white`,
+    key: normalizeTripStatusKey(s),
+  };
 };
 
 const DRIVER_TRIPS_LABEL = Object.fromEntries(DRIVER_TRIPS_COLS.map((c) => [c.key, c.label]));
@@ -478,6 +489,7 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
               <div className="bg-gray-50/50 p-4 border-r border-gray-100 flex flex-col gap-2 justify-center w-full md:w-44 text-center shrink-0">
                 <span className="text-xs font-semibold text-gray-400 mb-1 block">الإجراءات</span>
 
+                {!isCancelledTrip(trip) && !isTripCommissionFullyPaid(trip) && (
                 <button
                   type="button"
                   onClick={() => setPaymentModal({ open: true, tripId, tripTotalPrice: total })}
@@ -485,6 +497,7 @@ function DriverTripsTab({ driverId, driverName, tripsCount, refreshKey = 0 }) {
                 >
                   <Plus className="w-3.5 h-3.5" /> إضافة دفعة
                 </button>
+                )}
 
                 <button
                   type="button"
@@ -882,7 +895,23 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
   const [error, setError] = useState("");
   const [actionFilter, setActionFilter] = useState("الكل");
   const [exportOpen, setExportOpen] = useState(false);
+  const [salesList, setSalesList] = useState([]);
+  const [platformAccounts, setPlatformAccounts] = useState([]);
 
+  const salesByKey = useMemo(() => buildSalesNameByKey(salesList), [salesList]);
+  const accountNameById = useMemo(
+    () => buildPlatformAccountNameById(platformAccounts),
+    [platformAccounts],
+  );
+
+  useEffect(() => {
+    fetchSalesList()
+      .then((list) => setSalesList(Array.isArray(list) ? list : []))
+      .catch(() => {});
+    fetchPlatformAccounts()
+      .then((list) => setPlatformAccounts(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     if (!driverId) return undefined;
     const ctrl = new AbortController();
@@ -974,11 +1003,16 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
             {filtered.map((log) => {
               const info = activityActionInfo(log.action_type);
               const { date, time } = formatActivityDateTime(log.created_at);
+              const actorDisplay = resolveActivityLogActorDisplay(log, {
+                salesByKey,
+                accountNameById,
+              });
               const byName =
-                log.sales_user?.name ??
-                log.admin?.name ??
-                log.performed_by_name ??
-                log.user_name ??
+                actorDisplay.employeeLabel ||
+                log.sales_user?.name ||
+                log.admin?.name ||
+                log.performed_by_name ||
+                log.user_name ||
                 null;
               const title = log.title || info.label;
               const description = log.description || "—";
@@ -1002,6 +1036,7 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
                         <p className="text-[11px] text-green-600 font-semibold">بواسطة: {byName}</p>
                       )}
                     </div>
+                    <ActivityLogActorMeta actor={actorDisplay} />
                   </div>
                 </div>
               );
@@ -1018,7 +1053,17 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
           const rows = filtered.map((log) => {
             const info = activityActionInfo(log.action_type);
             const { date, time } = formatActivityDateTime(log.created_at);
-            const byName = log.sales_user?.name ?? log.admin?.name ?? log.performed_by_name ?? log.user_name ?? "—";
+            const actorDisplay = resolveActivityLogActorDisplay(log, {
+              salesByKey,
+              accountNameById,
+            });
+            const byName =
+              actorDisplay.employeeLabel
+              || log.sales_user?.name
+              || log.admin?.name
+              || log.performed_by_name
+              || log.user_name
+              || "—";
             return mkRow({
               action: info.label,
               title: log.title || info.label,
@@ -1026,6 +1071,7 @@ function DriverActivityChangesTab({ driverId, refreshKey = 0 }) {
               date: `${date}${time ? ` • ${time}` : ""}`,
               tripId: log.trip_id != null ? `#${log.trip_id}` : "—",
               byName,
+              accountName: actorDisplay.accountLabel || "—",
             }, keys, DRIVER_ACTIVITY_LABEL);
           });
           exportToExcel(rows, `سجل_التغيرات_${driverId}`);
@@ -1050,9 +1096,11 @@ function DriverFinancialsTab({ driverId, refreshKey = 0 }) {
   useEffect(() => {
     if (!driverId) return;
     setLoading(true);
-    fetch(`${BASE}/driver-trips/${driverId}`)
-      .then((r) => r.json())
-      .then((d) => { setTrips(Array.isArray(d.trips) ? d.trips : []); setLoading(false); })
+    fetchDriverPaymentsReport(driverId)
+      .then(({ trips: list }) => {
+        setTrips(Array.isArray(list) ? list : []);
+        setLoading(false);
+      })
       .catch(() => setLoading(false));
   }, [driverId, refreshKey]);
 
@@ -1579,7 +1627,7 @@ export default function DriverDetailsView({
             onClick={() => setWithdrawOpen(true)}
             className="bg-[#c9a84c] hover:bg-[#b8973f] text-white text-sm font-bold px-6 py-2.5 rounded-xl shadow-sm transition-colors"
           >
-            استرداد
+            سحب
           </button>
         )}
       </div>

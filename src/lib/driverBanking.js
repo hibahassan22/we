@@ -111,13 +111,21 @@ export function extractWalletBalanceFromResponse(json) {
 export function getDriverBankingData(driver) {
   const id = driver?.id != null ? String(driver.id) : "";
   const stored = id ? readStoredDrivers()[id] : null;
+  // wallet_balance هو مصدر الـ API — لا تقدّم balance العام عليه
   const apiBalance =
-    driver?.balance ?? driver?.bank_balance ?? driver?.wallet_balance ?? null;
+    driver?.wallet_balance
+    ?? driver?.bank_balance
+    ?? driver?.balance
+    ?? null;
   const apiStatus =
     driver?.banking_status ?? driver?.bank_status ?? driver?.financial_status ?? null;
 
-  if (stored || apiBalance != null || apiStatus != null) {
-    const rawBalance = apiBalance != null ? apiBalance : (stored?.balance ?? 0);
+  const hasStored = stored != null && stored.balance != null && stored.balance !== "";
+  const hasApi = apiBalance != null && apiBalance !== "";
+
+  if (hasStored || hasApi || apiStatus != null) {
+    // التحديثات المحلية بعد إسناد/دفعة رصيد لها الأولوية على قائمة قديمة من الـ API
+    const rawBalance = hasStored ? stored.balance : (hasApi ? apiBalance : 0);
     const parsed = parseWalletBalance(rawBalance);
     const statusHint = apiStatus != null && apiStatus !== "" ? apiStatus : stored?.bankingStatus;
     const balance = reconcileSignedBalance(

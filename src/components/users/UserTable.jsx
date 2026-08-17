@@ -1,6 +1,7 @@
 import { STATUS_LABELS } from "../../lib/roles.js";
 import { getRoleLabel } from "../../lib/roleUtils.js";
 import { formatAccountPhone } from "../../services/accountRegistryService.js";
+import { isAdminRole } from "../../services/roleService.js";
 
 function fmtDate(ts) {
   if (!ts) return "—";
@@ -36,7 +37,8 @@ function RoleBadge({ role, roles = [], firebaseRoles }) {
   const roleList = roles.length ? roles : (firebaseRoles ?? []);
   const label = getRoleLabel(role, roleList);
   const upper = String(label).toUpperCase();
-  const isAdmin = upper.includes("ADMIN") || upper.includes("مدير");
+  const matched = roleList.find((r) => String(r.id) === String(role));
+  const isAdmin = isAdminRole(matched ?? { id: role, name: label });
   return (
     <span
       className={`inline-flex items-center text-[11px] font-bold px-3 py-1 rounded-md whitespace-nowrap h-[26px] ${

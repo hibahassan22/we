@@ -1,5 +1,6 @@
 import { getIdToken } from "./authService.js";
 import { apiPermissionsToInternalKeys, expandPermIdKeys } from "../lib/apiPermissionBridge.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const API_BASE = "/api";
 
@@ -46,7 +47,7 @@ export async function fetchPermissionById(id) {
 
 /** POST /api/permissions */
 export async function createPermission({ permission_name, display_name, module }) {
-  const res = await fetch(`${API_BASE}/permissions`, {
+  const res = await trackedFetch(`${API_BASE}/permissions`, {
     method: "POST",
     headers: await authHeaders(true),
     body: JSON.stringify({ permission_name, display_name, module }),
@@ -57,7 +58,7 @@ export async function createPermission({ permission_name, display_name, module }
 
 /** PUT /api/permissions/{id} */
 export async function updatePermission(id, patch) {
-  const res = await fetch(`${API_BASE}/permissions/${encodeURIComponent(id)}`, {
+  const res = await trackedFetch(`${API_BASE}/permissions/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: await authHeaders(true),
     body: JSON.stringify(patch),
@@ -68,7 +69,7 @@ export async function updatePermission(id, patch) {
 
 /** DELETE /api/permissions/{id} */
 export async function deletePermission(id) {
-  const res = await fetch(`${API_BASE}/permissions/${encodeURIComponent(id)}`, {
+  const res = await trackedFetch(`${API_BASE}/permissions/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: await authHeaders(),
   });
@@ -91,7 +92,7 @@ export async function fetchRolePermissionLinksByRoleId(roleId) {
 
 /** POST /api/role-permissions */
 export async function assignRolePermission(roleId, permissionId) {
-  const res = await fetch(`${API_BASE}/role-permissions`, {
+  const res = await trackedFetch(`${API_BASE}/role-permissions`, {
     method: "POST",
     headers: await authHeaders(true),
     body: JSON.stringify({
@@ -105,7 +106,7 @@ export async function assignRolePermission(roleId, permissionId) {
 
 /** PUT /api/role-permissions/{id} */
 export async function updateRolePermissionLink(linkId, { role_id, permission_id }) {
-  const res = await fetch(`${API_BASE}/role-permissions/${encodeURIComponent(linkId)}`, {
+  const res = await trackedFetch(`${API_BASE}/role-permissions/${encodeURIComponent(linkId)}`, {
     method: "PUT",
     headers: await authHeaders(true),
     body: JSON.stringify({ role_id, permission_id }),
@@ -116,7 +117,7 @@ export async function updateRolePermissionLink(linkId, { role_id, permission_id 
 
 /** DELETE /api/role-permissions/{id} */
 export async function deleteRolePermissionLink(linkId) {
-  const res = await fetch(`${API_BASE}/role-permissions/${encodeURIComponent(linkId)}`, {
+  const res = await trackedFetch(`${API_BASE}/role-permissions/${encodeURIComponent(linkId)}`, {
     method: "DELETE",
     headers: await authHeaders(),
   });

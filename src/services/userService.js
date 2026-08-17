@@ -13,6 +13,7 @@ import { db } from "../firebase/firestore.js";
 import { getIdToken } from "./authService.js";
 import { getApiErrorMessage } from "../lib/authErrors.js";
 import { fetchRoles } from "./roleService.js";
+import { trackedRequestJson } from "../lib/trackedApi.js";
 
 export { fetchRoles };
 
@@ -22,13 +23,14 @@ async function adminFetch(path, options = {}) {
   const token = await getIdToken();
   if (!token) throw new Error("يجب تسجيل الدخول أولاً");
 
-  const res = await fetch(`${ADMIN_BASE}${path}`, {
-    ...options,
+  const tracked = await trackedRequestJson(`${ADMIN_BASE}${path}`, options);
+  const res = await fetch(tracked.url, {
+    ...tracked.options,
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
-      ...(options.headers ?? {}),
+      ...(tracked.options.headers ?? {}),
     },
   });
 

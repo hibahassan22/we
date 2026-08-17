@@ -1,5 +1,19 @@
 import { getIdToken, getSession } from "./authService.js";
 import {
+  fetchApiActorContext,
+  appendApiActorToFormData,
+  fetchTrackingActor,
+  applyTrackingActorToFormData,
+  applyTrackingActorToPayload,
+  withApiActorPayload,
+  withApiActorFormData,
+} from "../lib/assignmentContext.js";
+import {
+  fetchAccountScopedTrips,
+  resolveCurrentSaleIdForScope,
+} from "./accountScopeService.js";
+import { shouldUseTripOverviewApis } from "./roleService.js";
+import {
   WITHOUT_DRIVER_CHANGE_STATUS_OPTIONS,
   withoutDriverStatusToArabic,
   resolveWithoutDriverEditStatus,
@@ -49,13 +63,121 @@ function normalizeTripResponse(raw) {
   return raw?.data ?? raw?.trip ?? raw ?? null;
 }
 
+async function fetchTripJsonIfOk(path, headers = { Accept: "application/json" }) {
+  try {
+    const res = await fetch(`${API_BASE}/${path}`, { headers });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => ({}));
+    return normalizeTripResponse(json);
+  } catch {
+    return null;
+  }
+}
+
+/** كاش لتقليل تكرار طلبات الرحلات الفاشلة/الناجحة في نفس الجلسة */
+const silentTripCache = new Map();
+
+/** جلب بيانات الرحلة دون رمي خطأ — بدون مسارات GET المعروفة بالفشل (TripWithout = PUT فقط) */
+export async function fetchTripRecordSilent(tripId) {
+  const key = String(tripId ?? "").trim();
+  if (!key) return null;
+  if (silentTripCache.has(key)) return silentTripCache.get(key);
+
+  const enc = encodeURIComponent(key);
+  const headers = { Accept: "application/json" };
+  const trip =
+    (await fetchTripJsonIfOk(`trips/${enc}`, headers))
+    ?? (await fetchTripJsonIfOk(`trips-without-driver/${enc}`, headers));
+
+  silentTripCache.set(key, trip);
+  return trip;
+}
+
+export function pickDriverIdFromTrip(trip) {
+  if (!trip) return null;
+  const id = trip.driver_id ?? trip.driver?.id;
+  if (id == null || id === "") return null;
+  return String(id);
+}
+
 function parseTripListResponse(json) {
   if (Array.isArray(json)) return json;
   return json?.data ?? json?.trips ?? json?.value ?? [];
 }
 
+/** توحيد قائمة السيلز من أشكال الاستجابة المختلفة */
+export function normalizeTripSales(trip) {
+  if (!trip || typeof trip !== "object") return [];
+  const raw =
+    (Array.isArray(trip.sales) && trip.sales)
+    || (Array.isArray(trip.sale) && trip.sale)
+    || (Array.isArray(trip.sales_users) && trip.sales_users)
+    || [];
+  return raw
+    .map((s) => {
+      if (s == null) return null;
+      if (typeof s === "string" || typeof s === "number") {
+        return { id: String(s), name: "" };
+      }
+      const id = s.id ?? s.sale_id ?? s.sales_id ?? null;
+      const name = String(s.name ?? s.full_name ?? s.sale_name ?? "").trim();
+      if (!id && !name) return null;
+      return { ...s, id: id != null ? String(id) : undefined, name };
+    })
+    .filter(Boolean);
+}
+
+/** أسماء السيلز للعرض في الكروت والتصدير */
+export function resolveTripSalesNames(trip) {
+  const names = normalizeTripSales(trip)
+    .map((s) => s.name)
+    .filter(Boolean);
+  return names.length ? names.join("، ") : "—";
+}
+
+/** دمج sales / الراكب من trip-without-drivers على قوائم الـ overview اللي ناقصة */
+export function enrichTripsWithSalesRelations(baseTrips = [], richTrips = []) {
+  const byId = new Map();
+  for (const trip of richTrips) {
+    const id = String(trip?.id ?? "").trim();
+    if (id) byId.set(id, trip);
+  }
+  return (baseTrips ?? []).map((trip) => {
+    const rich = byId.get(String(trip?.id ?? "").trim());
+    if (!rich) {
+      const sales = normalizeTripSales(trip);
+      return sales.length ? { ...trip, sales } : trip;
+    }
+    const baseSales = normalizeTripSales(trip);
+    const richSales = normalizeTripSales(rich);
+    const sales = baseSales.length ? baseSales : richSales;
+    return {
+      ...trip,
+      sales,
+      main_passenger: trip.main_passenger ?? rich.main_passenger ?? null,
+      driver: trip.driver ?? rich.driver ?? null,
+      customer_phone: trip.customer_phone || rich.customer_phone || resolveTripCustomerPhone(rich),
+    };
+  });
+}
+
+async function fetchTripWithoutDriversRichList() {
+  const res = await fetch(`${API_BASE}/trip-without-drivers`, {
+    headers: await paymentRequestHeaders(),
+  });
+  if (!res.ok) return [];
+  return parseTripListResponse(await res.json()).map(normalizeWithoutDriverTrip);
+}
+
 export function normalizeWithoutDriverTrip(trip) {
   if (!trip) return trip;
+  const mainPassenger =
+    trip.main_passenger
+    ?? trip.mainPassenger
+    ?? trip["الراكب الاساسى"]
+    ?? trip["الراكب الأساسي"]
+    ?? null;
+  const sales = normalizeTripSales(trip);
   return {
     ...trip,
     trip_status:
@@ -63,8 +185,10 @@ export function normalizeWithoutDriverTrip(trip) {
       ?? WITHOUT_DRIVER_STATUS_MAP[trip.status]
       ?? withoutDriverStatusToArabic(trip.status)
       ?? trip.status,
-    customer_phone: resolveTripCustomerPhone(trip),
+    customer_phone: resolveTripCustomerPhone({ ...trip, main_passenger: mainPassenger }),
     region: trip.region ?? trip.city,
+    main_passenger: mainPassenger,
+    sales,
     _supportsAddPayment: true,
   };
 }
@@ -293,16 +417,78 @@ export function hasAssignedDriver(trip) {
   return false;
 }
 
+function parseHasDriverJson(json) {
+  const raw = json?.has_driver ?? json?.data?.has_driver ?? json?.hasDriver ?? json?.data?.hasDriver;
+  if (raw === true || raw === 1) return true;
+  const s = String(raw ?? "").trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes";
+}
+
 /** GET /api/trip/{id}/has-driver — هل الرحلة مُسنَدة لسائق؟ */
 export async function fetchTripHasDriver(tripId, signal) {
   if (tripId == null || tripId === "") return false;
-  const res = await fetch(`${API_BASE}/trip/${tripId}/has-driver`, {
-    headers: { Accept: "application/json" },
-    signal,
+  const url = `${API_BASE}/trip/${tripId}/has-driver`;
+  const attempts = [await paymentRequestHeaders(), { Accept: "application/json" }];
+  for (const headers of attempts) {
+    try {
+      const res = await fetch(url, { headers, signal });
+      if (!res.ok) continue;
+      const json = await res.json().catch(() => ({}));
+      return parseHasDriverJson(json);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+    }
+  }
+  return false;
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** إعادة محاولة has-driver بعد الموافقة — السيرفر قد يتأخر قليلاً */
+export async function fetchTripsHasDriverMapWithRetry(tripIds, signal, { attempts = 5, delay = 400 } = {}) {
+  const unique = [...new Set(tripIds.map((id) => String(id)).filter(Boolean))];
+  if (!unique.length) return {};
+  let map = {};
+  for (let i = 0; i < attempts; i += 1) {
+    map = await fetchTripsHasDriverMap(unique, signal);
+    const stillOpen = unique.filter((id) => map[id] !== true);
+    if (!stillOpen.length || i === attempts - 1) break;
+    await delayMs(delay);
+  }
+  return map;
+}
+
+export const TRIP_DRIVER_ASSIGNED_EVENT = "trip-driver-assigned";
+
+export function dispatchTripDriverAssigned({ tripId, driverId, driver } = {}) {
+  if (tripId == null || tripId === "") return;
+  const detail = { tripId, driverId, driver };
+  window.dispatchEvent(new CustomEvent(TRIP_DRIVER_ASSIGNED_EVENT, { detail }));
+  window.dispatchEvent(
+    new CustomEvent("trips-list-refresh", { detail: { afterAssign: true, ...detail } }),
+  );
+  window.dispatchEvent(new CustomEvent("trips-list-show-assigned", { detail }));
+}
+
+/** نقل رحلة من المعروضة إلى المسندة محلياً بعد الموافقة على الإسناد */
+export function promoteOfferedTripToAssigned(prevOffered, prevAssigned, tripId, driverId, driver) {
+  const id = String(tripId);
+  const match = (prevOffered ?? []).find((t) => String(t.id) === id);
+  if (!match) {
+    return { offered: prevOffered ?? [], assigned: prevAssigned ?? [], mapPatch: { [id]: true } };
+  }
+  const promoted = normalizeWithoutDriverTrip({
+    ...match,
+    driver_id: driverId ?? match.driver_id,
+    driver: driver ?? match.driver ?? (driverId ? { id: driverId } : null),
   });
-  if (!res.ok) return false;
-  const json = await res.json().catch(() => ({}));
-  return Boolean(json?.has_driver ?? json?.data?.has_driver);
+  return {
+    offered: (prevOffered ?? []).filter((t) => String(t.id) !== id),
+    assigned: mergeTripListsById(prevAssigned ?? [], [promoted]),
+    mapPatch: { [id]: true },
+  };
 }
 
 /** جلب حالة السائق لعدة رحلات بالتوازي */
@@ -332,23 +518,289 @@ function sortTripsByRecent(trips) {
   });
 }
 
-/** سجل الرحلات — GET /api/trips-without-bydriver */
+/** فصل المعروضة (بدون سائق) عن التي أصبحت مسندة حسب has-driver */
+export function partitionOfferedTripsByDriverStatus(offeredList = [], driverMap = {}) {
+  const openOffered = [];
+  const assignedFromOffered = [];
+  for (const trip of offeredList) {
+    const id = String(trip?.id ?? "");
+    const hasDriver = driverMap[id] === true || hasAssignedDriver(trip);
+    if (hasDriver) assignedFromOffered.push(trip);
+    else openOffered.push(trip);
+  }
+  return { openOffered, assignedFromOffered };
+}
+
+export function mergeTripListsById(primary = [], extra = []) {
+  const map = new Map();
+  for (const trip of [...primary, ...extra]) {
+    if (trip?.id == null || trip?.id === "") continue;
+    const id = String(trip.id);
+    const prev = map.get(id);
+    map.set(id, prev ? { ...prev, ...trip } : trip);
+  }
+  return sortTripsByRecent([...map.values()]);
+}
+
+function buildDriverMapFromTrips(withDriverTrips = [], withoutDriverTrips = []) {
+  const driverMap = {};
+  for (const trip of withDriverTrips) {
+    const key = String(trip?.id ?? "");
+    if (key) driverMap[key] = true;
+  }
+  for (const trip of withoutDriverTrips) {
+    const key = String(trip?.id ?? "");
+    if (key && driverMap[key] === undefined) driverMap[key] = false;
+  }
+  return driverMap;
+}
+
+/** أدمن / مدير العملاء / مدير خدمة العملاء / مدير: with-driver + without-driver + total */
+async function fetchTripListFromOverviewApis({ retryHasDriver = false } = {}) {
+  const [totalOv, withDriverOv, withoutDriverOv, richOffered] = await Promise.all([
+    fetchTripsTotalOverview().catch(() => ({ trips_count: 0 })),
+    fetchTripsWithDriverOverview().catch(() => ({ trips_count: 0, trips: [] })),
+    fetchTripsWithoutDriverOverview().catch(() => ({ trips_count: 0, trips: [] })),
+    fetchTripWithoutDriversRichList().catch(() => []),
+  ]);
+
+  const assignedTrips = sortTripsByRecent(
+    (withDriverOv.trips ?? []).map(normalizeWithoutDriverTrip),
+  );
+  const offeredTrips = sortTripsByRecent(
+    enrichTripsWithSalesRelations(
+      (withoutDriverOv.trips ?? []).map(normalizeWithoutDriverTrip),
+      richOffered,
+    ),
+  );
+
+  let driverMap = buildDriverMapFromTrips(assignedTrips, offeredTrips);
+
+  // تأكيد has-driver لو حابين دقة أعلى (اختياري)
+  if (retryHasDriver && offeredTrips.length) {
+    try {
+      const extra = await fetchTripsHasDriverMapWithRetry(
+        offeredTrips.map((t) => t.id),
+        undefined,
+        { attempts: 3, delay: 350 },
+      );
+      driverMap = { ...driverMap, ...extra };
+    } catch {
+      /* keep map */
+    }
+  }
+
+  return {
+    assignedTrips,
+    offeredTrips,
+    driverStatusMap: driverMap,
+    overviewCounts: {
+      total: Number(totalOv.trips_count ?? assignedTrips.length + offeredTrips.length),
+      withDriver: Number(withDriverOv.trips_count ?? assignedTrips.length),
+      withoutDriver: Number(withoutDriverOv.trips_count ?? offeredTrips.length),
+    },
+  };
+}
+
+/** باقي الأدوار: POST /api/account/trips حسب sale_id */
+async function fetchTripListFromSaleScope({ retryHasDriver = false } = {}) {
+  const saleId = await resolveCurrentSaleIdForScope().catch(() => "");
+  if (!saleId) {
+    const [assignedBase, offeredRaw] = await Promise.all([
+      (async () => {
+        const res = await fetch(`${API_BASE}/trips-without-bydriver`, {
+          headers: await paymentRequestHeaders(),
+        });
+        if (!res.ok) return [];
+        return parseTripListResponse(await res.json()).map(normalizeWithoutDriverTrip);
+      })(),
+      (async () => {
+        const res = await fetch(`${API_BASE}/trip-without-drivers`, {
+          headers: await paymentRequestHeaders(),
+        });
+        if (!res.ok) return [];
+        return parseTripListResponse(await res.json()).map(normalizeWithoutDriverTrip);
+      })(),
+    ]);
+    const offered = Array.isArray(offeredRaw) ? offeredRaw : [];
+    let driverMap = {};
+    if (offered.length) {
+      try {
+        driverMap = await fetchTripsHasDriverMapWithRetry(
+          offered.map((t) => t.id),
+          undefined,
+          { attempts: retryHasDriver ? 6 : 3, delay: 350 },
+        );
+      } catch {
+        driverMap = {};
+      }
+    }
+    const { openOffered, assignedFromOffered } = partitionOfferedTripsByDriverStatus(offered, driverMap);
+    return {
+      assignedTrips: mergeTripListsById(
+        (assignedBase ?? []).map(normalizeWithoutDriverTrip),
+        assignedFromOffered.map(normalizeWithoutDriverTrip),
+      ),
+      offeredTrips: openOffered.map(normalizeWithoutDriverTrip),
+      driverStatusMap: driverMap,
+      overviewCounts: null,
+    };
+  }
+
+  const [accountTrips, richOffered] = await Promise.all([
+    fetchAccountScopedTrips(saleId),
+    fetchTripWithoutDriversRichList().catch(() => []),
+  ]);
+  const normalized = sortTripsByRecent(
+    enrichTripsWithSalesRelations(
+      (Array.isArray(accountTrips) ? accountTrips : []).map(normalizeWithoutDriverTrip),
+      richOffered,
+    ),
+  );
+  let driverMap = {};
+  if (normalized.length) {
+    try {
+      const ids = normalized.map((t) => t.id);
+      driverMap = await fetchTripsHasDriverMapWithRetry(ids, undefined, {
+        attempts: retryHasDriver ? 6 : 3,
+        delay: 350,
+      });
+    } catch {
+      driverMap = {};
+    }
+  }
+  for (const trip of normalized) {
+    const key = String(trip?.id ?? "");
+    if (!key) continue;
+    if (trip?.driver_id != null && String(trip.driver_id).trim() !== "") {
+      driverMap[key] = true;
+    }
+  }
+  const { openOffered, assignedFromOffered } = partitionOfferedTripsByDriverStatus(
+    normalized,
+    driverMap,
+  );
+  return {
+    assignedTrips: mergeTripListsById(assignedFromOffered, []),
+    offeredTrips: openOffered,
+    driverStatusMap: driverMap,
+    overviewCounts: null,
+  };
+}
+
+/**
+ * أدمن أو مدير العملاء أو مدير خدمة العملاء أو مدير → /trips/total + with-driver + without-driver
+ * غير كده → /account/trips بـ sale_id
+ */
+export async function fetchTripListPageData({ retryHasDriver = false } = {}) {
+  if (await shouldUseTripOverviewApis()) {
+    return fetchTripListFromOverviewApis({ retryHasDriver });
+  }
+  return fetchTripListFromSaleScope({ retryHasDriver });
+}
+
+/** سجل الرحلات (مع سائق) */
 export async function fetchAllTripsForList() {
+  if (await shouldUseTripOverviewApis()) {
+    const { trips } = await fetchTripsWithDriverOverview();
+    return sortTripsByRecent((trips ?? []).map(normalizeWithoutDriverTrip));
+  }
+
+  const saleId = await resolveCurrentSaleIdForScope().catch(() => "");
+  if (saleId) {
+    const accountTrips = await fetchAccountScopedTrips(saleId);
+    const normalized = sortTripsByRecent(
+      (Array.isArray(accountTrips) ? accountTrips : []).map(normalizeWithoutDriverTrip),
+    );
+    return normalized.filter((t) => t?.driver_id != null && String(t.driver_id).trim() !== "");
+  }
+
   const res = await fetch(`${API_BASE}/trips-without-bydriver`, {
-    headers: { Accept: "application/json" },
+    headers: await paymentRequestHeaders(),
   });
   if (!res.ok) throw new Error("فشل تحميل الرحلات");
   const list = parseTripListResponse(await res.json());
   return sortTripsByRecent(list.map(normalizeWithoutDriverTrip));
 }
 
-/** الرحلات المعروضة — GET /api/trip-without-drivers */
+/** الرحلات المعروضة (بدون سائق) */
 export async function fetchOfferedTripsList() {
+  if (await shouldUseTripOverviewApis()) {
+    const [{ trips }, richOffered] = await Promise.all([
+      fetchTripsWithoutDriverOverview(),
+      fetchTripWithoutDriversRichList().catch(() => []),
+    ]);
+    return sortTripsByRecent(
+      enrichTripsWithSalesRelations(
+        (trips ?? []).map(normalizeWithoutDriverTrip),
+        richOffered,
+      ),
+    );
+  }
+
+  const saleId = await resolveCurrentSaleIdForScope().catch(() => "");
+  if (saleId) {
+    const [accountTrips, richOffered] = await Promise.all([
+      fetchAccountScopedTrips(saleId),
+      fetchTripWithoutDriversRichList().catch(() => []),
+    ]);
+    const normalized = sortTripsByRecent(
+      enrichTripsWithSalesRelations(
+        (Array.isArray(accountTrips) ? accountTrips : []).map(normalizeWithoutDriverTrip),
+        richOffered,
+      ),
+    );
+    return normalized.filter((t) => t?.driver_id == null || String(t.driver_id).trim() === "");
+  }
+
   const res = await fetch(`${API_BASE}/trip-without-drivers`, {
-    headers: { Accept: "application/json" },
+    headers: await paymentRequestHeaders(),
   });
   if (!res.ok) throw new Error("فشل تحميل الرحلات المعروضة");
   return sortTripsByRecent(parseTripListResponse(await res.json()).map(normalizeWithoutDriverTrip));
+}
+
+/** GET /api/trips/total — إجمالي جميع الرحلات */
+export async function fetchTripsTotalOverview() {
+  const res = await fetch(`${API_BASE}/trips/total`, {
+    headers: await paymentRequestHeaders(),
+  });
+  if (!res.ok) throw new Error(`فشل تحميل إجمالي الرحلات (${res.status})`);
+  const json = await res.json();
+  return {
+    message: json?.message ?? "",
+    trips_count: Number(json?.trips_count ?? 0),
+  };
+}
+
+/** GET /api/trips/with-driver */
+export async function fetchTripsWithDriverOverview() {
+  const res = await fetch(`${API_BASE}/trips/with-driver`, {
+    headers: await paymentRequestHeaders(),
+  });
+  if (!res.ok) throw new Error(`فشل تحميل رحلات السائق (${res.status})`);
+  const json = await res.json();
+  const trips = sortTripsByRecent(parseTripListResponse(json).map(normalizeWithoutDriverTrip));
+  return {
+    message: json?.message ?? "",
+    trips_count: Number(json?.trips_count ?? trips.length),
+    trips,
+  };
+}
+
+/** GET /api/trips/without-driver */
+export async function fetchTripsWithoutDriverOverview() {
+  const res = await fetch(`${API_BASE}/trips/without-driver`, {
+    headers: await paymentRequestHeaders(),
+  });
+  if (!res.ok) throw new Error(`فشل تحميل الرحلات بدون سائق (${res.status})`);
+  const json = await res.json();
+  const trips = sortTripsByRecent(parseTripListResponse(json).map(normalizeWithoutDriverTrip));
+  return {
+    message: json?.message ?? "",
+    trips_count: Number(json?.trips_count ?? trips.length),
+    trips,
+  };
 }
 
 export function formatPaymentError(raw, status) {
@@ -370,7 +822,8 @@ async function paymentRequestHeaders() {
   return headers;
 }
 
-function buildTripPaymentFormData(payment) {
+function buildTripPaymentFormData(payment, options = {}) {
+  const assignDriver = options.assignDriver === true;
   const RECEIVER_TYPE_MAP = {
     حسابنا: "company",
     رصيد: "wallet",
@@ -408,9 +861,23 @@ function buildTripPaymentFormData(payment) {
   const finalize = () => {
     const newCommission =
       payment.new_commission ?? payment.our_commission ?? "";
-    fd.append("new_commission", String(newCommission));
-    fd.append("our_commission", String(newCommission));
-    append("total_price", payment.total_price);
+    if (assignDriver) {
+      append("our_commission", newCommission);
+      append("total_price", payment.total_price);
+    } else {
+      fd.append("new_commission", String(newCommission));
+      fd.append("our_commission", String(newCommission));
+      append("total_price", payment.total_price);
+    }
+    const trackingSaleId = payment.sale_id ?? payment.sales_id;
+    if (trackingSaleId != null && trackingSaleId !== "") {
+      const sid = String(trackingSaleId);
+      append("sales_id", sid);
+      append("sale_id", sid);
+    }
+    if (payment.account_id != null && payment.account_id !== "") {
+      append("account_id", payment.account_id);
+    }
     return fd;
   };
 
@@ -437,13 +904,16 @@ function buildTripPaymentFormData(payment) {
   }
 
   if (receiverType === "wallet") {
-    append("sender_name", senderName);
-    append("from_account", payment.from_account ?? payment.account_number);
-    append("account_number", payment.account_number ?? payment.from_account);
-    append(
-      "driver_id",
-      payment.driver_id ?? payment.sender_driver_id ?? payment.assigned_driver_id,
-    );
+    if (!assignDriver) {
+      append("sender_name", senderName);
+      append("from_account", payment.from_account ?? payment.account_number);
+      append("account_number", payment.account_number ?? payment.from_account);
+      append(
+        "driver_id",
+        payment.driver_id ?? payment.sender_driver_id ?? payment.assigned_driver_id,
+      );
+    }
+    // يُرسل دائماً (إضافة دفعة أو إسناد) ليُحفظ في changes ويُخصم عند الموافقة
     const walletBalance =
       payment.wallet_balance ?? payment.driver_balance;
     if (walletBalance != null && walletBalance !== "") {
@@ -453,6 +923,7 @@ function buildTripPaymentFormData(payment) {
       payment.banking_status ?? payment.driver_banking_status;
     if (bankingStatus != null && bankingStatus !== "") {
       append("banking_status", bankingStatus);
+      append("driver_banking_status", bankingStatus);
     }
     return finalize();
   }
@@ -476,6 +947,15 @@ function buildTripPaymentFormData(payment) {
   return finalize();
 }
 
+function mapRecipientToReceiverType(recipientType) {
+  const RECEIVER_TYPE_MAP = {
+    حسابنا: "company",
+    رصيد: "wallet",
+    غير: "other",
+  };
+  return RECEIVER_TYPE_MAP[recipientType] ?? recipientType;
+}
+
 /** POST /trips/{id}/assign-driver-v2 — إسناد سائق + دفعة (كل طرق المستلم) */
 export function buildAssignDriverV2FormData(assign) {
   const senderName =
@@ -483,14 +963,19 @@ export function buildAssignDriverV2FormData(assign) {
     assign.custom_sender_name ??
     (assign.sender_name === "" ? "" : undefined);
 
+  const receiverType = mapRecipientToReceiverType(assign.recipient_type ?? "");
+
   const paymentPayload = {
     recipient_type: assign.recipient_type,
     transfer_method: assign.transfer_method,
     paid_amount: assign.paid_amount ?? assign.amount_paid,
     amount_paid: assign.paid_amount ?? assign.amount_paid,
+    sales_id: assign.sales_id ?? assign.sale_id,
+    sale_id: assign.sale_id ?? assign.sales_id,
+    account_id: assign.account_id,
     commission_transfer_date: assign.commission_transfer_date ?? assign.payment_date,
     payment_date: assign.payment_date ?? assign.commission_transfer_date,
-    sender_name: senderName,
+    sender_name: receiverType === "wallet" ? undefined : senderName,
     custom_sender_name: assign.custom_sender_name,
     account_number: assign.account_number,
     from_account: assign.from_account ?? assign.account_number,
@@ -509,40 +994,44 @@ export function buildAssignDriverV2FormData(assign) {
     is_settlement: Boolean(assign.is_settlement),
     notes: assign.notes ?? assign.payment_note,
     our_commission: assign.our_commission,
+    total_price: assign.total_price,
+    // رصيد المحفظة بعد الخصم — يُحفظ في changes ويُطبَّق عند الموافقة
+    wallet_balance: assign.wallet_balance ?? assign.driver_balance,
+    driver_balance: assign.driver_balance ?? assign.wallet_balance,
+    banking_status: assign.banking_status ?? assign.driver_banking_status,
+    driver_banking_status: assign.driver_banking_status ?? assign.banking_status,
   };
 
-  const fd = buildTripPaymentFormData(paymentPayload);
+  const fd = buildTripPaymentFormData(paymentPayload, { assignDriver: true });
   const append = (key, val) => {
     if (val != null && val !== "") fd.append(key, String(val));
   };
 
   append("driver_id", assign.driver_id);
-  append("total_price", assign.total_price);
-  append("our_commission", assign.our_commission);
-  append("account_id", assign.account_id);
-
-  const walletBalance =
-    assign.wallet_balance ?? assign.driver_balance;
-  if (walletBalance != null && walletBalance !== "") {
-    append("wallet_balance", walletBalance);
-  }
-  const bankingStatus =
-    assign.banking_status ?? assign.driver_banking_status;
-  if (bankingStatus != null && bankingStatus !== "") {
-    append("banking_status", bankingStatus);
-  }
-
-  if (assign.assigned_to != null && assign.assigned_to !== "") {
-    append("assigned_to", assign.assigned_to);
-  }
   if (assign.sales_id != null && assign.sales_id !== "") {
-    append("sales_id", assign.sales_id);
+    const sid = String(assign.sales_id);
+    append("sales_id", sid);
+    append("sale_id", sid);
   }
-  if (Array.isArray(assign.sales_ids)) {
-    assign.sales_ids.forEach((id) => {
-      const s = String(id ?? "").trim();
-      if (s) fd.append("sales_ids[]", s);
-    });
+  // تتبع من نفّذ الإسناد (اختياري ما عدا sale_id الذي يُفرض في assignDriverV2)
+  if (assign.account_id != null && assign.account_id !== "") {
+    append("account_id", String(assign.account_id));
+  }
+
+  // موظف إضافي (يُرسل فقط مع account_to من الواجهة)
+  if (
+    assign.assigned_to != null
+    && assign.assigned_to !== ""
+    && assign.account_to != null
+    && assign.account_to !== ""
+  ) {
+    append("assigned_to", assign.assigned_to);
+    append("account_to", assign.account_to);
+  }
+
+  if (receiverType === "other") {
+    append("from_account", assign.from_account ?? assign.account_number);
+    append("to_account", assign.to_account ?? assign.recipient_account);
   }
 
   return fd;
@@ -570,7 +1059,23 @@ export function isAssignPendingApprovalResponse(json, { driverIsDebtor = false }
 }
 
 export async function assignDriverV2(tripId, assign) {
-  const fd = buildAssignDriverV2FormData(assign);
+  const tracking = await fetchTrackingActor({
+    sales_id: assign.sales_id ?? assign.sale_id,
+    account_id: assign.account_id,
+  });
+  if (!tracking.sales_id) {
+    throw new Error("لا يمكن تحديد الموظف — سجّل الدخول مرة أخرى");
+  }
+
+  const fd = buildAssignDriverV2FormData({
+    ...assign,
+    sales_id: tracking.sales_id,
+    sale_id: tracking.sale_id,
+    account_id: tracking.account_id,
+    assigned_to: assign.assigned_to,
+    account_to: assign.account_to,
+  });
+  applyTrackingActorToFormData(fd, tracking);
   const headers = await paymentRequestHeaders();
   const id = encodeURIComponent(String(tripId).trim());
 
@@ -591,7 +1096,11 @@ export async function assignDriverV2(tripId, assign) {
 
   if (!res.ok) {
     const msg = formatPaymentApiError(json, res.status);
-    throw new Error(msg || rawText.slice(0, 280) || `فشل إسناد الرحلة (${res.status})`);
+    const serverHint = json?.message || json?.error || "";
+    const plain = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(
+      msg || serverHint || plain.slice(0, 400) || `فشل إسناد الرحلة (${res.status})`,
+    );
   }
   return json;
 }
@@ -607,7 +1116,21 @@ function formatPaymentApiError(json, status) {
 }
 
 export async function addTripPayment(tripId, payment) {
-  const fd = buildTripPaymentFormData(payment);
+  const tracking = await fetchTrackingActor({
+    sales_id: payment?.sales_id ?? payment?.sale_id,
+    account_id: payment?.account_id,
+  });
+  if (!tracking.sales_id) {
+    throw new Error("لا يمكن تحديد الموظف — سجّل الدخول مرة أخرى");
+  }
+
+  const fd = buildTripPaymentFormData({
+    ...payment,
+    sales_id: tracking.sales_id,
+    sale_id: tracking.sale_id,
+    account_id: tracking.account_id,
+  });
+  applyTrackingActorToFormData(fd, tracking);
   const headers = await paymentRequestHeaders();
   const id = encodeURIComponent(String(tripId).trim());
   const path = `trips/${id}/add-paymenttest`;
@@ -647,31 +1170,31 @@ export async function addTripPayment(tripId, payment) {
 }
 
 export async function fetchTripById(id) {
-  const res = await fetch(`${API_BASE}/trips/${id}`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!res.ok) throw new Error(`فشل تحميل الرحلة (${res.status})`);
-  return normalizeTripResponse(await res.json());
+  const trip = await fetchTripRecordSilent(id);
+  if (!trip) throw new Error(`فشل تحميل الرحلة (404)`);
+  return trip;
 }
 
 /** جلب رحلة بدون سائق (تفاصيل الرحلة قبل إضافة دفعة عبر add-paymenttest) */
 export async function fetchTripWithoutDriverById(id) {
-  const res = await fetch(`${API_BASE}/trips-without-driver/${id}`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!res.ok) throw new Error(`فشل تحميل الرحلة (${res.status})`);
-  return normalizeTripResponse(await res.json());
+  const enc = encodeURIComponent(String(id ?? "").trim());
+  const trip = await fetchTripJsonIfOk(`trips-without-driver/${enc}`);
+  if (!trip) throw new Error(`فشل تحميل الرحلة (${404})`);
+  return trip;
 }
 
-/** يحاول trips-without-driver أولاً ثم trips */
+/** يحاول trips-without-driver أولاً ثم trips — بدون GET على TripWithout (405) */
 export async function fetchTripDetailsById(id) {
-  try {
-    const trip = await fetchTripWithoutDriverById(id);
-    return { trip, supportsAddPayment: true };
-  } catch {
-    const trip = await fetchTripById(id);
-    return { trip, supportsAddPayment: false };
+  const enc = encodeURIComponent(String(id ?? "").trim());
+  let supportsAddPayment = false;
+  let trip = await fetchTripJsonIfOk(`trips-without-driver/${enc}`);
+  if (trip) {
+    supportsAddPayment = true;
+  } else {
+    trip = await fetchTripJsonIfOk(`trips/${enc}`);
   }
+  if (!trip) throw new Error("فشل تحميل الرحلة");
+  return { trip, supportsAddPayment };
 }
 
 export function buildTerminatedWithoutDriverPayload({
@@ -766,6 +1289,9 @@ export async function updateTripStatus(trip, tripStatus, reason = "", knslExtra 
     }
   }
 
+  const tracking = await fetchTrackingActor();
+  applyTrackingActorToFormData(fd, tracking);
+
   const res = await fetch(`${API_BASE}/trips/${trip.id}`, {
     method: "POST",
     headers: { Accept: "application/json" },
@@ -820,7 +1346,9 @@ export async function submitTripKnslStatus(trip, options) {
     const res = await fetch(`${API_BASE}/TripWithout/${trip.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(
+        applyTrackingActorToPayload(payload, await fetchTrackingActor()),
+      ),
     });
     const json = await parseJsonResponse(res);
     if (!res.ok) {
@@ -939,6 +1467,58 @@ function resolveTripEditStatus(trip) {
 
 export { OFFERED_STATUS_OPTIONS, resolveTripEditStatus };
 
+/** تحويل أي صيغة وقت إلى HH:MM لحقل type="time" */
+function toTimeInputValue(raw) {
+  if (raw == null || raw === "") return "";
+  const s = String(raw).trim();
+  if (!s || s === "null" || s === "undefined") return "";
+
+  const iso = s.match(/T(\d{1,2}):(\d{2})/);
+  if (iso) {
+    return `${String(Number(iso[1])).padStart(2, "0")}:${iso[2]}`;
+  }
+
+  const m12 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (m12) {
+    let h = Number(m12[1]);
+    const min = m12[2];
+    const ap = m12[3].toUpperCase();
+    if (ap === "PM" && h < 12) h += 12;
+    if (ap === "AM" && h === 12) h = 0;
+    return `${String(h).padStart(2, "0")}:${min}`;
+  }
+
+  const m24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (m24) {
+    return `${String(Number(m24[1])).padStart(2, "0")}:${m24[2]}`;
+  }
+
+  return "";
+}
+
+function pickTripReturnTime(trip) {
+  const primary =
+    trip?.["الراكب الاساسى"]
+    ?? trip?.["الراكب الأساسي"]
+    ?? trip?.main_passenger
+    ?? null;
+  return (
+    trip?.return_time
+    ?? trip?.end_time
+    ?? trip?.arrival_time
+    ?? primary?.return_time
+    ?? primary?.end_time
+    ?? ""
+  );
+}
+
+function formatOperationDaysText(trip) {
+  const raw = trip?.operation_days ?? trip?.days ?? trip?.operating_days;
+  if (Array.isArray(raw)) return raw.filter(Boolean).join("، ");
+  if (typeof raw === "string") return raw.trim();
+  return "";
+}
+
 export function buildOfferedTripEditForm(trip) {
   if (!trip) {
     return {
@@ -976,15 +1556,13 @@ export function buildOfferedTripEditForm(trip) {
     subscription_type: trip.subscription_type ?? "",
     total_price: trip.total_price ?? "",
     our_commission: trip.our_commission ?? "",
-    departure_time: String(trip.departure_time ?? "").slice(0, 5),
-    return_time: String(trip.return_time ?? "").slice(0, 5),
+    departure_time: toTimeInputValue(trip.departure_time ?? trip.start_time),
+    return_time: toTimeInputValue(pickTripReturnTime(trip)),
     trip_notes: trip.trip_notes ?? trip.notes ?? "",
     status: resolveTripEditStatus(trip),
     driver_id: String(trip.driver?.id ?? trip.driver_id ?? ""),
     passengers_count: trip.passengers_count ?? "",
-    operation_days_text: Array.isArray(trip.operation_days)
-      ? trip.operation_days.join("، ")
-      : "",
+    operation_days_text: formatOperationDaysText(trip),
     sales_ids: salesIds,
   };
 }
@@ -1027,12 +1605,16 @@ export function buildOfferedTripUpdatePayload(form, original) {
 
   const newDays = String(form.operation_days_text ?? "").trim();
   const origDays = String(original?.operation_days_text ?? "").trim();
-  if (!valuesEqual(newDays, origDays) && newDays) {
-    payload.operation_days = newDays
-      .split(/[،,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    payload.trip_days_count = payload.operation_days.length;
+  // أيام التشغيل اختيارية — نرسلها فقط لو اتغيّرت (ومسموح تبقى فاضي)
+  if (!valuesEqual(newDays, origDays)) {
+    if (newDays) {
+      payload.operation_days = newDays
+        .split(/[،,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      payload.trip_days_count = payload.operation_days.length;
+    }
+    // لو اتمسحت الأيام: ما نجبّرش إرسالها — التعديل بدون أيام مسموح
   }
 
   const origSales = [...(original?.sales_ids ?? [])].map(String).sort().join(",");
@@ -1055,7 +1637,9 @@ export async function updateOfferedTrip(tripId, form, original) {
   const res = await fetch(`${API_BASE}/TripWithout/${tripId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(
+      applyTrackingActorToPayload(payload, await fetchTrackingActor()),
+    ),
   });
   const json = await parseJsonResponse(res);
   const updated = normalizeTripResponse(json);
@@ -1115,6 +1699,8 @@ export function buildTripUpdateFormData(form, original) {
 
 export async function updateTrip(tripId, form, original) {
   const fd = buildTripUpdateFormData(form, original);
+  const tracking = await fetchTrackingActor();
+  applyTrackingActorToFormData(fd, tracking);
   const res = await fetch(`${API_BASE}/trips/${tripId}`, {
     method: "POST",
     headers: { Accept: "application/json" },
@@ -1149,19 +1735,128 @@ async function parseJsonResponse(res) {
   return json;
 }
 
-/** POST /api/tripwithoutdriver/create */
+function extractCreatedTripId(json) {
+  const trip = normalizeTripResponse(json);
+  const id = trip?.id ?? json?.id ?? json?.data?.id ?? json?.trip_id ?? null;
+  if (id == null || id === "") return null;
+  return String(id);
+}
+
+function tripHasSalesAttached(trip) {
+  if (!trip || typeof trip !== "object") return false;
+  if (Array.isArray(trip.sales) && trip.sales.length > 0) return true;
+  if (Array.isArray(trip.sales_ids) && trip.sales_ids.length > 0) return true;
+  return false;
+}
+
+/** ربط sales_ids برحلة معروضة — JSON ثم FormData (sales_ids[]) إن لزم */
+async function attachSalesIdsToOfferedTrip(tripId, salesIds) {
+  const ids = [
+    ...new Set(
+      (Array.isArray(salesIds) ? salesIds : [])
+        .map((id) => String(id ?? "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!tripId || !ids.length) {
+    throw new Error("sales_ids مطلوب — اختر سيلز واحد على الأقل من مسؤولي المبيعات");
+  }
+
+  const jsonBody = await withApiActorPayload({ sales_ids: ids });
+  let res = await fetch(`${API_BASE}/TripWithout/${encodeURIComponent(String(tripId))}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(jsonBody),
+  });
+
+  if (!res.ok) {
+    const fd = new FormData();
+    fd.append("_method", "PUT");
+    ids.forEach((id) => fd.append("sales_ids[]", id));
+    await withApiActorFormData(fd);
+    res = await fetch(`${API_BASE}/TripWithout/${encodeURIComponent(String(tripId))}`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: fd,
+    });
+  }
+
+  await parseJsonResponse(res);
+
+  const trip = await fetchTripWithoutDriverById(tripId).catch(() => null);
+  if (!tripHasSalesAttached(trip)) {
+    throw new Error(
+      "تم إنشاء الرحلة لكن لم يُربط السيلز — راجع اختيار مسؤولي المبيعات أو عدّل الرحلة",
+    );
+  }
+  return trip;
+}
+
+/** POST /api/tripwithoutdriver/create — sales_ids إجباري (مصفوفة غير فارغة) */
 export async function createTripWithoutDriver(payload) {
+  const body = await withApiActorPayload(payload ?? {});
+
+  const salesIds = [
+    ...new Set(
+      (Array.isArray(body.sales_ids) ? body.sales_ids : [])
+        .map((id) => String(id ?? "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!salesIds.length) {
+    throw new Error("sales_ids مطلوب — اختر سيلز واحد على الأقل من مسؤولي المبيعات");
+  }
+  const creatorId = String(body.sales_id ?? body.sale_id ?? salesIds[0] ?? "").trim();
+  if (!creatorId) {
+    throw new Error("لا يمكن تحديد الموظف — سجّل الدخول مرة أخرى");
+  }
+
+  // sales_ids مش اختياري — لازم يتبعت في كل create زي Postman
+  const requestBody = {
+    ...body,
+    sales_ids: salesIds,
+    sales_id: creatorId,
+    sale_id: creatorId,
+  };
+  if (!Array.isArray(requestBody.sales_ids) || requestBody.sales_ids.length === 0) {
+    throw new Error("sales_ids مطلوب — اختر سيلز واحد على الأقل من مسؤولي المبيعات");
+  }
+
   const res = await fetch(`${API_BASE}/tripwithoutdriver/create`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(requestBody),
   });
-  return parseJsonResponse(res);
+  const json = await parseJsonResponse(res);
+
+  const created = normalizeTripResponse(json);
+  if (tripHasSalesAttached(created)) {
+    return json;
+  }
+
+  const tripId = extractCreatedTripId(json);
+  if (!tripId) {
+    throw new Error(
+      "تم الإنشاء بدون معرّف رحلة ولا يمكن ربط السيلز — تحقّق من الاستجابة",
+    );
+  }
+
+  const trip = await attachSalesIdsToOfferedTrip(tripId, salesIds);
+  return { ...json, data: trip, trip };
 }
 
-/** DELETE /api/trip-without-driver/{id} */
+/** DELETE /api/trip-without-driver/{id} — مع sale_id / sales_id و account_id اختياري للتتبع */
 export async function deleteTripWithoutDriver(tripId) {
-  const res = await fetch(`${API_BASE}/trip-without-driver/${tripId}`, {
+  const actor = await fetchApiActorContext();
+  const qs = new URLSearchParams();
+  if (actor.sales_id) {
+    qs.set("sales_id", String(actor.sales_id));
+    qs.set("sale_id", String(actor.sales_id));
+  }
+  if (actor.account_id) qs.set("account_id", String(actor.account_id));
+  const query = qs.toString();
+  const url = `${API_BASE}/trip-without-driver/${tripId}${query ? `?${query}` : ""}`;
+  const res = await fetch(url, {
     method: "DELETE",
     headers: { Accept: "application/json" },
   });
@@ -1184,7 +1879,7 @@ export async function requestAddPassenger(payload) {
   const res = await fetch(`${API_BASE}/trip/passenger/request-add`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(await withApiActorPayload(body)),
   });
   return parseJsonResponse(res);
 }
@@ -1207,7 +1902,7 @@ export async function requestDeletePassenger({ tripId, customerId, passengerId }
   const res = await fetch(`${API_BASE}/trip/passenger/request-delete`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(await withApiActorPayload(body)),
   });
   return parseJsonResponse(res);
 }
@@ -1230,7 +1925,7 @@ export async function passengerRequestAction(requestId, status) {
   const res = await fetch(`${API_BASE}/trip/passenger/request-action/${encodeURIComponent(id)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ status }),
+    body: JSON.stringify(await withApiActorPayload({ status })),
   });
   return parseJsonResponse(res);
 }

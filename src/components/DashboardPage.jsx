@@ -13,11 +13,11 @@ import {
   ARABIC_MONTHS,
 } from "../lib/tripChartUtils.js";
 import {
-  fetchAllTripsForList,
-  fetchOfferedTripsList,
+  fetchTripListPageData,
   fetchTripsHasDriverMap,
   hasAssignedDriver,
 } from "../services/tripService.js";
+import { fetchAllDrivers } from "../services/driverSaleChatService.js";
 import { exportWorkbook, tripToExportRow } from "../lib/exportExcel.js";
 import { useToast } from "../lib/toast.jsx";
 
@@ -46,13 +46,13 @@ const ChartSkeleton = () => (
 const StatCard = ({ icon, label, value, isLoading }) => {
   if (isLoading) return <StatCardSkeleton />;
   return (
-    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 flex items-center justify-between">
-      <div className="text-right">
-        <p className="text-2xl font-extrabold text-gray-800">{value ?? "—"}</p>
-        <p className="text-xs font-semibold text-gray-600 mt-0.5">{label}</p>
+    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 sm:p-4 flex items-center justify-between gap-2 min-h-[5.5rem]">
+      <div className="text-right min-w-0 flex-1">
+        <p className="text-xl sm:text-2xl font-extrabold text-gray-800 leading-tight">{value ?? "—"}</p>
+        <p className="text-[11px] sm:text-xs font-semibold text-gray-600 mt-0.5 leading-snug">{label}</p>
       </div>
       <div
-        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+        className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0"
         style={{ background: "linear-gradient(135deg,#9C6402,#E6C76A)" }}
       >
         {icon}
@@ -250,17 +250,33 @@ const DonutChart = ({ segments, loading }) => {
 
 
 const STATUS_COLORS = {
+  // English API keys
   completed: "#22c55e",
   progress: "#3b82f6",
   in_progress: "#3b82f6",
+  pending: "#3b82f6",
+  active: "#3b82f6",
+  offered: "#c9a84c",
+  on_hold: "#f97316",
+  suspended: "#f97316",
   cancelled: "#ef4444",
+  terminated: "#be123c",
+  knsl: "#be123c",
   failed: "#6b7280",
+  // Arabic labels
+  نشط: "#3b82f6",
   تم: "#22c55e",
+  تمت: "#22c55e",
   مكتملة: "#22c55e",
   "قيد التنفيذ": "#3b82f6",
   معلقة: "#f97316",
+  موقوفة: "#f97316",
   المعروضة: "#c9a84c",
+  معروضة: "#c9a84c",
   ملغية: "#ef4444",
+  ملغاة: "#ef4444",
+  متكنسلة: "#be123c",
+  كنسل: "#be123c",
   مرفوضة: "#6b7280",
   "غير محدد": "#888888",
 };
@@ -270,10 +286,49 @@ function normalizeChartStatus(raw) {
   if (!status) return "غير محدد";
   const lower = status.toLowerCase();
 
-  if (lower === "pending" || status === "معلقة" || lower === "suspended" || status === "موقوفة") {
+  if (
+    lower === "on_hold" ||
+    status === "معلقة" ||
+    lower === "suspended" ||
+    status === "موقوفة"
+  ) {
     return "معلقة";
   }
-  if (lower === "offered" || status === "معروضة") {
+  if (
+    lower === "pending" ||
+    lower === "active" ||
+    lower === "progress" ||
+    lower === "in_progress" ||
+    status === "نشط" ||
+    status === "قيد التنفيذ"
+  ) {
+    return "نشط";
+  }
+  if (
+    lower === "completed" ||
+    status === "تمت" ||
+    status === "تم" ||
+    status === "مكتملة"
+  ) {
+    return "تمت";
+  }
+  if (
+    lower === "cancelled" ||
+    lower === "cancel" ||
+    status === "ملغية" ||
+    status === "ملغاة"
+  ) {
+    return "ملغية";
+  }
+  if (
+    lower === "terminated" ||
+    lower === "knsl" ||
+    status === "متكنسلة" ||
+    status === "كنسل"
+  ) {
+    return "متكنسلة";
+  }
+  if (lower === "offered" || status === "معروضة" || status === "المعروضة") {
     return "المعروضة";
   }
 
@@ -312,10 +367,12 @@ function countActiveDrivers(driverList = []) {
 // =================================================================
 export default function DashboardPage() {
   const toast = useToast();
+
   const [counts, setCounts] = useState(null);
   const [trips, setTrips] = useState([]);
   const [drivers, setDrivers] = useState([]);
   const [driverStatusMap, setDriverStatusMap] = useState({});
+  const [overviewCounts, setOverviewCounts] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [dateFilter, setDateFilter] = useState("thisYear");
@@ -325,19 +382,28 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [countsData, logTrips, offeredTrips, driversData] = await Promise.all([
+      const [countsData, tripPage, driversData] = await Promise.all([
         fetch(`${API_BASE}/dashboard-counts`).then((r) => r.json()).catch(() => ({})),
-        fetchAllTripsForList().catch(() => []),
-        fetchOfferedTripsList().catch(() => []),
-        fetch(`${API_BASE}/drivers`).then((r) => r.json()).catch(() => []),
+        fetchTripListPageData().catch(() => ({
+          assignedTrips: [],
+          offeredTrips: [],
+          driverStatusMap: {},
+          overviewCounts: null,
+        })),
+        fetchAllDrivers().catch(() => []),
       ]);
 
-      const driverList = Array.isArray(driversData) ? driversData : (driversData.data ?? driversData.drivers ?? []);
-      const mergedTrips = mergeTripSources(logTrips, offeredTrips);
+      const driverList = Array.isArray(driversData) ? driversData : [];
+      const mergedTrips = mergeTripSources(
+        tripPage.assignedTrips ?? [],
+        tripPage.offeredTrips ?? [],
+      );
 
       setCounts(countsData.data ?? countsData);
+      setOverviewCounts(tripPage.overviewCounts ?? null);
       setTrips(mergedTrips);
       setDrivers(driverList);
+      setDriverStatusMap(tripPage.driverStatusMap ?? {});
     } catch (e) {
       setError(e.message || "فشل تحميل بيانات لوحة التحكم.");
     } finally {
@@ -350,15 +416,16 @@ export default function DashboardPage() {
   }, [fetchData]);
 
   useEffect(() => {
+    if (overviewCounts) return undefined;
     if (!trips.length) {
       setDriverStatusMap({});
-      return;
+      return undefined;
     }
 
     const needCheck = trips.filter((trip) => !hasAssignedDriver(trip));
     if (!needCheck.length) {
       setDriverStatusMap({});
-      return;
+      return undefined;
     }
 
     const ctrl = new AbortController();
@@ -367,14 +434,14 @@ export default function DashboardPage() {
       ctrl.signal,
     )
       .then((map) => {
-        if (!ctrl.signal.aborted) setDriverStatusMap(map);
+        if (!ctrl.signal.aborted) setDriverStatusMap((prev) => ({ ...prev, ...map }));
       })
       .catch((err) => {
         if (err?.name !== "AbortError") console.error("[Dashboard] has-driver", err);
       });
 
     return () => ctrl.abort();
-  }, [trips]);
+  }, [trips, overviewCounts]);
 
   useEffect(() => {
     setSelectedBarIndex(null);
@@ -431,18 +498,18 @@ export default function DashboardPage() {
     return Object.values(statusCounts);
   }, [scopedTrips]);
 
-  const totalTrips = trips.length;
+  const totalTrips = overviewCounts?.total ?? trips.length;
 
-  const activeTripsCount = useMemo(
-    () => countAssignedTrips(trips, driverStatusMap),
-    [trips, driverStatusMap],
-  );
+  const activeTripsCount = useMemo(() => {
+    if (overviewCounts?.withDriver != null) return overviewCounts.withDriver;
+    return countAssignedTrips(trips, driverStatusMap);
+  }, [overviewCounts, trips, driverStatusMap]);
   const activeDriversCount = useMemo(() => countActiveDrivers(drivers), [drivers]);
 
   const stats = [
     {
       label: "إجمالي الرحلات",
-      value: trips.length,
+      value: totalTrips,
       icon: <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
     },
     {
@@ -493,16 +560,16 @@ export default function DashboardPage() {
   };
 
   return (
-    <div className="w-full space-y-5 p-4" dir="rtl">
+    <div className="w-full space-y-3 sm:space-y-5" dir="rtl">
       {/* Header */}
-      <div className="bg-white rounded-xl px-5 py-3 border border-gray-200/60 shadow-sm flex items-center justify-between">
-        <div className="text-right">
-          <h1 className="text-xl font-bold text-[#c9a84c]">لوحة التحليلات والإحصائيات</h1>
-          <p className="text-xs text-gray-400">تحليلات شاملة لأداء النظام</p>
+      <div className="bg-white rounded-xl px-3 py-3 sm:px-5 sm:py-3 border border-gray-200/60 shadow-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="text-right min-w-0">
+          <h1 className="text-base sm:text-xl font-bold text-[#c9a84c] leading-snug">لوحة التحليلات والإحصائيات</h1>
+          <p className="text-[11px] sm:text-xs text-gray-400 mt-0.5">تحليلات شاملة لأداء النظام</p>
         </div>
         <button
           onClick={handleExport}
-          className="flex items-center gap-1.5 border border-gray-200 text-gray-600 text-xs px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors"
+          className="flex items-center justify-center gap-1.5 border border-gray-200 text-gray-600 text-xs px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors self-end sm:self-auto shrink-0"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -511,35 +578,65 @@ export default function DashboardPage() {
         </button>
       </div>
 
-      {/* Banner */}
-      <div className="relative bg-gradient-to-l from-[#b88121] to-[#dca43b] rounded-2xl overflow-hidden min-h-[150px] flex items-center px-10 shadow-sm">
-         <div className="absolute left-0 bottom-0 h-full w-56 pointer-events-none flex items-end">
-          <img src={bannerImage} alt="" className="h-[95%] w-full object-contain object-bottom drop-shadow-md"/>
+      {/* Banner — إجمالي الرحلات */}
+      <div className="relative bg-gradient-to-l from-[#b88121] to-[#dca43b] rounded-xl sm:rounded-2xl overflow-hidden shadow-sm">
+        {/* موبايل: الرقم فوق والرسمة تحت بدون تداخل */}
+        <div className="sm:hidden px-4 pt-4 pb-3">
+          <div className="text-white text-right">
+            <h2 className="text-3xl font-extrabold inline-flex items-baseline gap-2">
+              {loading ? (
+                <span className="inline-flex w-8 h-8 border-4 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <span>{totalTrips}</span>
+                  <span className="text-lg font-normal">رحلة</span>
+                </>
+              )}
+            </h2>
+          </div>
+          <div className="mt-2 flex justify-center">
+            <img
+              src={bannerImage}
+              alt=""
+              className="h-[5.5rem] w-auto max-w-[90%] object-contain drop-shadow-md"
+            />
+          </div>
         </div>
-        <div className="z-10 text-white text-right ml-auto">
-          <h2 className="text-5xl font-extrabold flex items-baseline gap-2">
-            {loading ? (
-              <div className="w-8 h-8 border-4 border-white border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <>
-                <span>{totalTrips}</span>
-                <span className="text-2xl font-normal">رحلة</span>
-              </>
-            )}
-          </h2>
+
+        {/* ديسكتوب: رسمة يسار + الرقم يمين (زي التصميم الأصلي) */}
+        <div className="hidden sm:flex relative items-center min-h-[150px] px-8 lg:px-10">
+          <div className="absolute left-0 bottom-0 h-full w-52 lg:w-56 pointer-events-none flex items-end">
+            <img
+              src={bannerImage}
+              alt=""
+              className="h-[95%] w-full object-contain object-bottom drop-shadow-md"
+            />
+          </div>
+          <div className="relative z-10 w-full text-white text-right ml-auto pr-0 pl-52 lg:pl-60">
+            <h2 className="text-4xl lg:text-5xl font-extrabold inline-flex items-baseline gap-2">
+              {loading ? (
+                <span className="inline-flex w-9 h-9 border-4 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <span>{totalTrips}</span>
+                  <span className="text-2xl font-normal">رحلة</span>
+                </>
+              )}
+            </h2>
+          </div>
         </div>
       </div>
-      
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-4">
           {stats.map((s,i) => <StatCard key={i} {...s} isLoading={loading} />)}
       </div>
 
       {/* Charts */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
         {loading ? <><ChartSkeleton /><ChartSkeleton /></> :
         <>
           {/* Bar chart */}
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 md:col-span-1">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-100 shadow-sm p-3 sm:p-5 md:col-span-1">
             <div className="flex items-center justify-between mb-2 gap-2">
               <select
                 value={dateFilter}
@@ -576,7 +673,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Donut chart */}
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-100 shadow-sm p-3 sm:p-5">
             <div className="flex items-center justify-between mb-4">
               <p className="text-xs text-gray-500">
                 {scopedTrips.length} رحلة في الفترة المحددة

@@ -3,6 +3,15 @@ import { getIdToken } from "./authService.js";
 import { normalizeRefundMethodApi, REFUND_METHOD_API } from "../lib/refundMethods.js";
 import { fetchApprovedRefundDriverRows } from "./refundService.js";
 import { buildTerminatedWithoutDriverPayload } from "./tripService.js";
+import {
+  appendApiActorToFormData,
+  applyTrackingActorToFormData,
+  fetchApiActorContext,
+  fetchTrackingActor,
+  withApiActorPayload,
+  withApiActorFormData,
+} from "../lib/assignmentContext.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const API_BASE = "/api";
 
@@ -21,27 +30,39 @@ export function generateBrokerCode() {
   return `MED-${n}#`;
 }
 
-/** UI label ↔ API value */
+/** UI label ↔ API value (percent | cash) */
 export function commissionTypeToApi(value) {
   const v = String(value ?? "").trim().toLowerCase();
-  if (v === "نقدي" || v === "cash") return "cash";
-  if (v === "نسبة مئوية" || v === "percent" || v === "percentage") return "percent";
+  if (
+    v === "percent"
+    || v === "percentage"
+    || v === "%"
+    || v.includes("نسبة")
+  ) {
+    return "percent";
+  }
+  if (v === "cash" || v.includes("نقدي") || v === "sr") {
+    return "cash";
+  }
   return "cash";
 }
 
 export function commissionTypeFromApi(value) {
-  const v = String(value ?? "").trim().toLowerCase();
-  if (v === "cash" || v === "نقدي") return "نقدي";
-  return "نسبة مئوية";
+  return commissionTypeToApi(value) === "cash" ? "نقدي" : "نسبة مئوية";
 }
 
-/** هاتف الواجهة (10 أرقام تبدأ بـ 5) → صيغة API 9665xxxxxxxxx */
+/** قيمة النموذج الداخلية للواجهة */
+export function commissionTypeToForm(value) {
+  return commissionTypeToApi(value);
+}
+
+/** هاتف الواجهة (9 أرقام تبدأ بـ 5) → صيغة API 9665xxxxxxxx */
 export function brokerPhoneToApi(phone) {
   let digits = String(phone ?? "").replace(/\D/g, "");
   if (digits.startsWith("966")) digits = digits.slice(3);
   if (digits.startsWith("0")) digits = digits.slice(1);
-  if (digits.length === 10 && digits.startsWith("5")) return `966${digits}`;
   if (digits.length === 9 && digits.startsWith("5")) return `966${digits}`;
+  if (digits.length === 10 && digits.startsWith("5")) return `966${digits.slice(0, 9)}`;
   return digits ? `966${digits}` : "";
 }
 
@@ -68,10 +89,12 @@ export function normalizeBroker(item) {
     code: item.code ?? item.broker_code ?? "",
     commission: Number(item.commission ?? item.commission_percent ?? item.commission_value ?? 0) || 0,
     commission_type: commissionTypeFromApi(item.commission_type),
-    balance: Number(item.balance ?? item.wallet ?? 0) || 0,
+    balance: Number(item.wallet_balance ?? item.balance ?? item.wallet ?? 0) || 0,
     completed_trips: Number(item.completed_trips ?? item.completed_trips_count ?? 0) || 0,
-    trips_count: Number(item.trips_count ?? 0) || 0,
-    active_trips: Number(item.active_trips ?? item.active_trips_count ?? item.trips_count ?? 0) || 0,
+    trips_count: Number(item.total_trips ?? item.trips_count ?? 0) || 0,
+    active_trips: Number(
+      item.pending_trips ?? item.active_trips ?? item.active_trips_count ?? 0,
+    ) || 0,
     clients_count: Number(item.clients_count ?? item.total_clients ?? 0) || 0,
     nationality: item.nationality ?? "",
     identity_number: item.national_id ?? item.identity_number ?? item.id_number ?? "",
@@ -139,22 +162,25 @@ async function parseBrokerResponse(res) {
   return normalizeBroker(json?.broker ?? json?.data ?? json);
 }
 
-/** GET /api/brokers */
+/** GET /api/brokers — يفضّل /brokers/statistics لإحصائيات الرحلات والرصيد */
 export async function fetchBrokers(signal) {
-  const res = await fetch(`${API_BASE}/brokers`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
+  const headers = await authJsonHeaders();
+  let res = await fetch(`${API_BASE}/brokers/statistics`, { headers, signal });
+  if (!res.ok) {
+    res = await fetch(`${API_BASE}/brokers`, { headers, signal });
+  }
   if (!res.ok) throw new Error(`فشل تحميل الوسطاء (${res.status})`);
   const json = await res.json();
-  return asList(json).map(normalizeBroker).filter(Boolean);
+  const list = asList(json?.data ?? json);
+  return list.map(normalizeBroker).filter(Boolean);
 }
 
 /** GET /api/brokers/:id */
 export async function fetchBrokerById(id, signal) {
   if (id == null || id === "") throw new Error("معرّف الوسيط غير متوفر");
+  const headers = await authJsonHeaders();
   const res = await fetch(`${API_BASE}/brokers/${id}`, {
-    headers: { Accept: "application/json" },
+    headers,
     signal,
   });
   if (!res.ok) throw new Error(`فشل تحميل تفاصيل الوسيط (${res.status})`);
@@ -181,6 +207,7 @@ function normalizeBrokerTripRow(t) {
     from: t.from ?? t.from_location ?? "",
     to: t.to ?? t.to_location ?? "",
     status: t.status ?? t.trip_status ?? "",
+    trip_status: t.trip_status ?? t.status ?? "",
     total_price: totalPrice,
     amount_paid: amountPaid,
     remaining_amount: remaining,
@@ -290,7 +317,7 @@ export async function fetchBrokerTrips(id, signal) {
 
 /** POST /api/broker-withdraw-request */
 export async function submitBrokerWithdrawRequest({ trip_id, broker_id }) {
-  const res = await fetch(`${API_BASE}/broker-withdraw-request`, {
+  const res = await trackedFetch(`${API_BASE}/broker-withdraw-request`, {
     method: "POST",
     headers: await authJsonHeaders(true),
     body: JSON.stringify({
@@ -349,15 +376,38 @@ export async function fetchPendingTripEditRequests(signal) {
 
 function resolveDriverIdFromEditRequest(row) {
   if (!row || typeof row !== "object") return null;
-  const ch = parseChangesObject(row.changes);
+  const ch = mergedEditChangeValues(row);
+  const nested =
+    row.request_data && typeof row.request_data === "object" ? row.request_data : {};
   const id =
     ch.driver_id
+    ?? ch.driverId
+    ?? nested.driver_id
     ?? row.driver_id
+    ?? row.driverId
     ?? row.trip?.driver_id
-    ?? row.trip?.driver?.id;
+    ?? row.trip?.driver?.id
+    ?? ch.assigned_driver_id
+    ?? row.assigned_driver_id;
   if (id == null || id === "") return null;
   const s = String(id).trim();
-  return /^\d+$/.test(s) ? s : null;
+  return s || null;
+}
+
+/** sales_id / account_id / driver_id من حقل changes في طلب التعديل */
+export function resolveEditRequestActorFromRow(row) {
+  if (!row || typeof row !== "object") {
+    return { sales_id: null, account_id: null, driver_id: null };
+  }
+  const ch = mergedEditChangeValues(row);
+  const sales_id = ch.sales_id ?? ch.sale_id ?? row.sales_id ?? null;
+  const account_id = ch.account_id ?? row.account_id ?? null;
+  const driver_id = resolveDriverIdFromEditRequest(row);
+  return {
+    sales_id: sales_id != null && sales_id !== "" ? String(sales_id) : null,
+    account_id: account_id != null && account_id !== "" ? String(account_id) : null,
+    driver_id,
+  };
 }
 
 function parseApproveError(json, status) {
@@ -383,17 +433,36 @@ function mergedEditChangeValues(row) {
   return typeof extra === "object" && !Array.isArray(extra) ? { ...ch, ...extra } : ch;
 }
 
+function editChangeFlagIsOn(value) {
+  if (value == null || value === "") return false;
+  const s = String(value).trim().toLowerCase();
+  if (s === "0" || s === "false" || s === "no" || s === "off") return false;
+  if (s === "1" || s === "true" || s === "yes" || s === "on") return true;
+  const n = Number(value);
+  return Number.isFinite(n) && n !== 0;
+}
+
+/** طلبات يطبّقها السيرفر من changes المحفوظة — POST بدون جسم (مثل Postman) */
+export function tripEditApproveUsesStoredChanges(row) {
+  const t = String(row?.request_type ?? "").toLowerCase();
+  return (
+    t === "driver_assignment"
+    || t === "refund"
+    || t === "driver_refund"
+    || t === "driver_refund_request"
+    || t === "broker_withdraw"
+  );
+}
+
 function editRowNeedsTripWithoutTerminatedSanitize(row) {
+  if (tripEditApproveUsesStoredChanges(row)) return false;
+
   const ch = mergedEditChangeValues(row);
-  if (ch.refund_to_wallet != null && ch.refund_to_wallet !== "" && ch.refund_to_wallet !== 0) {
+  if (editChangeFlagIsOn(ch.refund_to_wallet)) return true;
+  if (ch.wallet_refund_amount != null && ch.wallet_refund_amount !== "" && Number(ch.wallet_refund_amount) !== 0) {
     return true;
   }
-  if (ch.wallet_refund_amount != null && ch.wallet_refund_amount !== "") {
-    return true;
-  }
-  if (ch.is_settlement != null && ch.is_settlement !== "" && ch.is_settlement !== 0) {
-    return true;
-  }
+  if (editChangeFlagIsOn(ch.is_settlement)) return true;
   return false;
 }
 
@@ -429,7 +498,7 @@ async function putTripWithoutTerminated(tripId, payload) {
   const res = await fetch(`${API_BASE}/TripWithout/${encodeURIComponent(tripId)}`, {
     method: "PUT",
     headers: await authJsonHeaders(true),
-    body: JSON.stringify(payload),
+    body: JSON.stringify(await withApiActorPayload(payload)),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -476,23 +545,47 @@ async function approveTerminatedTripWithoutViaReapply(oldId, row, driverId) {
   }
 }
 
-/** POST /api/trip-edit-approve/{id} */
+/** POST /api/trip-edit-approve/{id} — يطبّق التعديل (مثل إسناد سائق) */
 export async function approveTripEditRequest(id, {
   driver_id,
   driverId,
   editRequestRow,
   skipSanitize = false,
 } = {}) {
-  const resolvedDriver = driver_id ?? driverId;
-  if (!skipSanitize && editRequestRow && editRowNeedsTripWithoutTerminatedSanitize(editRequestRow)) {
+  const rowActor = editRequestRow ? resolveEditRequestActorFromRow(editRequestRow) : {};
+  const resolvedDriver = driver_id ?? driverId ?? rowActor.driver_id;
+  const bareApprove = editRequestRow && tripEditApproveUsesStoredChanges(editRequestRow);
+  if (
+    !skipSanitize
+    && editRequestRow
+    && editRowNeedsTripWithoutTerminatedSanitize(editRequestRow)
+  ) {
     return approveTerminatedTripWithoutViaReapply(id, editRequestRow, resolvedDriver);
   }
 
   const headers = await authJsonHeaders();
   const init = { method: "POST", headers };
-  if (resolvedDriver != null && resolvedDriver !== "") {
+
+  if (bareApprove) {
     const fd = new FormData();
-    fd.append("driver_id", String(resolvedDriver));
+    const sessionActor = await fetchApiActorContext({ refresh: true });
+    const tracking = await fetchTrackingActor({
+      sales_id: rowActor.sales_id ?? sessionActor.sales_id,
+      account_id: rowActor.account_id ?? sessionActor.account_id,
+    });
+    applyTrackingActorToFormData(fd, tracking);
+    appendApiActorToFormData(fd, sessionActor, tracking);
+    init.body = fd;
+  } else {
+    const fd = new FormData();
+    if (resolvedDriver != null && resolvedDriver !== "") {
+      fd.append("driver_id", String(resolvedDriver));
+    }
+    const sessionActor = await fetchApiActorContext();
+    appendApiActorToFormData(fd, sessionActor, {
+      sales_id: rowActor.sales_id ?? sessionActor.sales_id,
+      account_id: rowActor.account_id ?? sessionActor.account_id,
+    });
     init.body = fd;
   }
 
@@ -503,6 +596,7 @@ export async function approveTripEditRequest(id, {
     if (
       !skipSanitize
       && editRequestRow
+      && !tripEditApproveUsesStoredChanges(editRequestRow)
       && (msg.includes("refund_to_wallet") || msg.includes("wallet_refund"))
     ) {
       return approveTerminatedTripWithoutViaReapply(id, editRequestRow, resolvedDriver);
@@ -513,11 +607,18 @@ export async function approveTripEditRequest(id, {
 }
 
 /** POST /api/trip-edit-reject/{id} */
-export async function rejectTripEditRequest(id) {
-  const res = await fetch(`${API_BASE}/trip-edit-reject/${encodeURIComponent(id)}`, {
-    method: "POST",
-    headers: await authJsonHeaders(),
-  });
+export async function rejectTripEditRequest(id, { reason } = {}) {
+  const headers = await authJsonHeaders();
+  const init = { method: "POST", headers };
+  const note = String(reason ?? "").trim();
+  if (note) {
+    const fd = new FormData();
+    fd.append("reason", note);
+    fd.append("notes", note);
+    init.body = await withApiActorFormData(fd);
+  }
+
+  const res = await trackedFetch(`${API_BASE}/trip-edit-reject/${encodeURIComponent(id)}`, init);
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(parseApproveError(json, res.status));
@@ -799,10 +900,11 @@ export function filterApprovedRefundRecipients(rows, _tripId) {
 
 /** POST /api/brokers — FormData */
 export async function createBroker(payload) {
+  const body = await withApiActorFormData(buildBrokerFormData(payload));
   const res = await fetch(`${API_BASE}/brokers`, {
     method: "POST",
     headers: { Accept: "application/json" },
-    body: buildBrokerFormData(payload),
+    body,
   });
   return parseBrokerResponse(res);
 }
@@ -810,10 +912,11 @@ export async function createBroker(payload) {
 /** POST /api/brokers/:id — FormData (فيه صورة) */
 export async function updateBroker(id, payload) {
   if (id == null || id === "") throw new Error("معرّف الوسيط غير متوفر");
+  const body = await withApiActorFormData(buildBrokerFormData(payload));
   const res = await fetch(`${API_BASE}/brokers/${id}`, {
     method: "POST",
     headers: { Accept: "application/json" },
-    body: buildBrokerFormData(payload),
+    body,
   });
   return parseBrokerResponse(res);
 }
@@ -821,7 +924,7 @@ export async function updateBroker(id, payload) {
 /** DELETE /api/brokers/:id */
 export async function deleteBroker(id) {
   if (id == null || id === "") throw new Error("معرّف الوسيط غير متوفر");
-  const res = await fetch(`${API_BASE}/brokers/${id}`, {
+  const res = await trackedFetch(`${API_BASE}/brokers/${id}`, {
     method: "DELETE",
     headers: { Accept: "application/json" },
   });

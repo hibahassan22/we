@@ -4,8 +4,15 @@ import admin from "firebase-admin";
 import { readFileSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import dotenv from "dotenv";
+
+import { registerStripeRoutes } from "./stripeRoutes.js";
+import { registerAccountSessionRoutes } from "./accountSessionRoutes.js";
+import { registerMapsExpandRoutes } from "./mapsExpandRoutes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: join(__dirname, ".env") });
+dotenv.config({ path: join(__dirname, "..", ".env") });
 const PORT = process.env.ADMIN_API_PORT ?? 3001;
 
 let adminSdkReady = false;
@@ -140,6 +147,10 @@ app.use(cors({ origin: true }));
 app.use(express.json());
 
 app.get("/health", (_req, res) => res.json({ ok: true, adminSdk: adminSdkReady }));
+
+registerStripeRoutes(app);
+registerAccountSessionRoutes(app, { db, adminSdkReady });
+registerMapsExpandRoutes(app);
 
 /** POST /api/admin/create-user */
 app.post("/api/admin/create-user", verifyAdmin, async (req, res) => {

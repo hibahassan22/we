@@ -1,6 +1,47 @@
 import { tripStatusDisplayBadge } from "../lib/tripWithoutStatus.js";
+import { getIdToken } from "./authService.js";
+import { fetchApiActorContext, appendApiActorToFormData } from "../lib/assignmentContext.js";
+import {
+  fetchAccountScopedCustomers,
+  resolveCurrentSaleIdForScope,
+} from "./accountScopeService.js";
+import { shouldBypassAccountSaleScope } from "./roleService.js";
 
 const API_BASE = "/api";
+
+async function customerApiHeaders(json = false) {
+  const headers = { Accept: "application/json" };
+  try {
+    const token = await getIdToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    /* ignore */
+  }
+  if (json) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+/** sales_id / sale_id للموظف الحالي — account_id اختياري (أكونت المنصة فقط) */
+async function resolveCustomerActorFields(overrides = {}) {
+  const actor = await fetchApiActorContext();
+  const sales_id = String(
+    overrides.sales_id ?? overrides.sale_id ?? actor.sales_id ?? "",
+  ).trim();
+  if (!sales_id) {
+    throw new Error("لا يمكن تحديد الموظف — سجّل الدخول مرة أخرى");
+  }
+  const rawAccount = overrides.account_id ?? actor.account_id ?? null;
+  const account_id =
+    rawAccount != null && rawAccount !== "" ? String(rawAccount) : null;
+  return { sales_id, sale_id: sales_id, account_id };
+}
+
+function appendCustomerActorFields(fd, actorFields) {
+  appendApiActorToFormData(fd, {}, {
+    sales_id: actorFields.sales_id,
+    account_id: actorFields.account_id ?? undefined,
+  });
+}
 
 export function formatGenderLabel(g) {
   if (g === "male" || g === "ذكر") return "ذكر";
@@ -9,8 +50,9 @@ export function formatGenderLabel(g) {
 }
 
 export function genderToApi(g) {
-  if (g === "ذكر") return "male";
-  if (g === "أنثى") return "female";
+  if (g === "ذكر" || g === "male") return "male";
+  if (g === "أنثى" || g === "female") return "female";
+  if (!g || g === "--" || g === "—") return "male";
   return g;
 }
 
@@ -137,24 +179,66 @@ export async function fetchCustomerNotes(customerId) {
   }
 }
 
-/** POST /api/customers/update/{id} */
-export async function updateCustomer(id, { name, phone, address, gender, nationality }) {
-  const res = await fetch(`${API_BASE}/customers/update/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      full_name: name,
-      phone,
-      address,
-      customer_nationality: nationality,
-      gender: genderToApi(gender),
-    }),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(json?.message || json?.error || `فشل تحديث العميل (${res.status})`);
+/** POST /api/customers/update/{id} — JSON فقط (حقول العميل فقط؛ بدون توكن يحقن sale_id) */
+export async function updateCustomer(
+  id,
+  {
+    name,
+    phone,
+    address,
+    gender,
+    nationality,
+  } = {},
+) {
+  const nationalityValue = String(nationality ?? "").trim();
+  const safeNationality =
+    !nationalityValue || nationalityValue === "--" || nationalityValue === "—"
+      ? "سعودية"
+      : nationalityValue;
+
+  // الـ API يتوقع الجنس بالعربي (ذكر/أنثى) حسب عقود الـ API
+  const genderLabel = formatGenderLabel(gender);
+  const safeGender =
+    genderLabel === "أنثى" || genderLabel === "ذكر" ? genderLabel : "ذكر";
+
+  const body = {
+    full_name: String(name ?? "").trim(),
+    phone: String(phone ?? "").trim(),
+    customer_nationality: safeNationality,
+    gender: safeGender,
+  };
+  if (address != null && String(address).trim() !== "") {
+    body.address = String(address).trim();
   }
-  const customer = json.customer || {};
+
+  // بدون Authorization: بعض الـ middleware يضيف sale_id لـ $request->all()
+  // فيحاول التحديث عمود غير موجود في جدول customers → 500
+  const res = await fetch(`${API_BASE}/customers/update/${encodeURIComponent(id)}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const rawText = await res.text().catch(() => "");
+  let json = {};
+  try {
+    json = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    json = {};
+  }
+  if (!res.ok) {
+    const sqlHint = /Unknown column ['`](\w+)['`]/i.exec(rawText || json?.message || "");
+    const detail =
+      json?.message
+      || json?.error
+      || (json?.errors ? Object.values(json.errors).flat().join(" — ") : null)
+      || (sqlHint ? `حقل غير مدعوم في تحديث العميل: ${sqlHint[1]}` : null)
+      || `فشل تحديث العميل (${res.status})`;
+    throw new Error(detail);
+  }
+  const customer = json.customer || json.data || json;
   return mapCustomerRecord({
     ...customer,
     full_name: customer.full_name ?? name,
@@ -165,41 +249,84 @@ export async function updateCustomer(id, { name, phone, address, gender, nationa
   });
 }
 
-/** DELETE /api/customers/{id} */
-export async function deleteCustomer(id) {
-  const res = await fetch(`${API_BASE}/customers/${id}`, {
-    method: "DELETE",
-    headers: { Accept: "application/json" },
+/** DELETE /api/customers/{id} — مع sale_id / sales_id و account_id اختياري */
+export async function deleteCustomer(id, { sales_id, sale_id, account_id } = {}) {
+  const actorFields = await resolveCustomerActorFields({
+    sales_id: sales_id ?? sale_id,
+    account_id,
   });
+  const qs = new URLSearchParams();
+  qs.set("sales_id", actorFields.sales_id);
+  qs.set("sale_id", actorFields.sale_id);
+  if (actorFields.account_id) qs.set("account_id", actorFields.account_id);
+
+  const res = await fetch(
+    `${API_BASE}/customers/${encodeURIComponent(id)}?${qs.toString()}`,
+    {
+      method: "DELETE",
+      headers: await customerApiHeaders(),
+    },
+  );
   if (!res.ok && res.status !== 204) {
     const json = await res.json().catch(() => ({}));
     throw new Error(json?.message || json?.error || `فشل حذف العميل (${res.status})`);
   }
 }
 
-/** GET /api/Allcustomers — نفس مصدر قائمة العملاء */
+/**
+ * أدمن / مدير العملاء / مدير خدمة العملاء / مدير → GET /api/Allcustomers
+ * باقي الأدوار → POST /api/account/customers بـ sale_id
+ */
 export async function fetchCustomersList() {
-  const res = await fetch(`${API_BASE}/Allcustomers`, {
-    headers: { Accept: "application/json" },
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(json?.message || json?.error || `فشل جلب العملاء (${res.status})`);
+  if (await shouldBypassAccountSaleScope()) {
+    const res = await fetch(`${API_BASE}/Allcustomers`, {
+      headers: { Accept: "application/json" },
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json?.message || json?.error || `فشل جلب العملاء (${res.status})`);
+    }
+    return normalizeCustomerList(json);
   }
-  return normalizeCustomerList(json);
+
+  const saleId = await resolveCurrentSaleIdForScope().catch(() => "");
+  if (!saleId) {
+    throw new Error("لا يوجد sale_id لجلب عملاء الأكونت");
+  }
+  const scoped = await fetchAccountScopedCustomers(saleId);
+  return (Array.isArray(scoped) ? scoped : []).map(mapCustomerRecord).filter(Boolean);
 }
 
-/** POST /api/customers */
-export async function createCustomer({ name, phone, address, gender, nationality }) {
+/** POST /api/customers — form-data كما في Postman */
+export async function createCustomer({
+  name,
+  phone,
+  address,
+  city,
+  gender,
+  nationality,
+  sales_id: salesIdOverride,
+  sale_id: saleIdOverride,
+  account_id: accountIdOverride,
+} = {}) {
+  const actorFields = await resolveCustomerActorFields({
+    sales_id: salesIdOverride ?? saleIdOverride,
+    account_id: accountIdOverride,
+  });
+
+  const fd = new FormData();
+  fd.append("full_name", String(name ?? "").trim());
+  fd.append("phone", String(phone ?? "").trim());
+  fd.append("customer_nationality", String(nationality || "سعودية").trim());
+  fd.append("gender", genderToApi(gender));
+  const cityValue = String(city ?? address ?? "").trim();
+  if (cityValue) fd.append("city", cityValue);
+  appendCustomerActorFields(fd, actorFields);
+
   const res = await fetch(`${API_BASE}/customers`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      full_name: name,
-      phone,
-      gender,
-      customer_nationality: nationality || "سعودية",
-    }),
+    headers: await customerApiHeaders(),
+    body: fd,
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -212,6 +339,6 @@ export async function createCustomer({ name, phone, address, gender, nationality
     phone: created.phone ?? phone,
     gender: created.gender ?? gender,
     customer_nationality: created.customer_nationality ?? nationality,
-    address: address ?? created.address,
+    address: cityValue || created.address || created.city,
   });
 }

@@ -23,12 +23,22 @@ export const REFUND_METHOD_OPTIONS = [
   },
 ];
 
-/** استرداد من رصيد السائق — بدون خيار المحفظة */
-export const DRIVER_BALANCE_REFUND_OPTIONS = REFUND_METHOD_OPTIONS.filter(
-  (o) =>
-    o.value === REFUND_METHOD_API.company_account
-    || o.value === REFUND_METHOD_API.another_driver,
-);
+/** سحب من رصيد السائق — بدون خيار المحفظة */
+export const DRIVER_BALANCE_WITHDRAW_OPTIONS = [
+  {
+    value: REFUND_METHOD_API.company_account,
+    label: "تحويل من حسابنا",
+    desc: "سحب المبلغ من حساب الشركة",
+  },
+  {
+    value: REFUND_METHOD_API.another_driver,
+    label: "تحويل من سائق آخر",
+    desc: "خصم المبلغ من سائق آخر (بعد الموافقة)",
+  },
+];
+
+/** @deprecated استخدم DRIVER_BALANCE_WITHDRAW_OPTIONS */
+export const DRIVER_BALANCE_REFUND_OPTIONS = DRIVER_BALANCE_WITHDRAW_OPTIONS;
 
 const LEGACY_TO_API = {
   "تحويل من حسابنا": REFUND_METHOD_API.company_account,

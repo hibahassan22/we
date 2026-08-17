@@ -13,17 +13,39 @@ import { ConfirmModal } from "./ui/AppModal";
 import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import { usePermissions } from "../hooks/usePermissions.js";
-import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { bannerImage } from "../lib/images.js";
 import { useToast } from "../lib/toast.jsx";
 import {
   hasAssignedDriver,
   fetchTripsHasDriverMap,
+  fetchTripsHasDriverMapWithRetry,
   deleteTripWithoutDriver,
+  fetchOfferedTripsList,
+  normalizeWithoutDriverTrip,
+  TRIP_DRIVER_ASSIGNED_EVENT,
 } from "../services/tripService.js";
 import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from "../lib/tripMapLocation.js";
 
 const API_URL = "/api/trip-without-drivers";
+
+async function loadOpenOfferedTrips(signal) {
+  const list = await fetchOfferedTripsList().catch(async () => {
+    const res = await fetch(API_URL, { headers: { Accept: "application/json" }, signal });
+    if (!res.ok) throw new Error(`فشل تحميل البيانات (${res.status})`);
+    const data = await res.json();
+    const raw = Array.isArray(data) ? data : (data.data ?? data.trips ?? []);
+    return raw.map(normalizeWithoutDriverTrip);
+  });
+  const normalized = list.map((t) => normalizeWithoutDriverTrip(t));
+  if (!normalized.length) return [];
+  const map = await fetchTripsHasDriverMapWithRetry(
+    normalized.map((t) => t.id),
+    signal,
+    { attempts: 3, delay: 350 },
+  );
+  return normalized.filter((t) => map[String(t.id)] !== true);
+}
 
 function useOfferedTrips() {
   const [trips, setTrips] = useState([]);
@@ -38,10 +60,7 @@ function useOfferedTrips() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_URL, { headers: { Accept: "application/json" }, signal: ctrl.signal });
-      if (!res.ok) throw new Error(`فشل تحميل البيانات (${res.status})`);
-      const data = await res.json();
-      const list = Array.isArray(data) ? data : (data.data ?? data.trips ?? []);
+      const list = await loadOpenOfferedTrips(ctrl.signal);
       if (!ctrl.signal.aborted) setTrips(list);
     } catch (err) {
       if (!ctrl.signal.aborted) {
@@ -54,6 +73,30 @@ function useOfferedTrips() {
   }, []);
 
   useEffect(() => { load(); return () => abortRef.current?.abort(); }, [load]);
+
+  useEffect(() => {
+    const onRefresh = (e) => {
+      if (e?.detail?.afterAssign && e?.detail?.tripId != null) {
+        const id = String(e.detail.tripId);
+        setTrips((prev) => prev.filter((t) => String(t.id) !== id));
+      }
+      load();
+    };
+    window.addEventListener("trips-list-refresh", onRefresh);
+    return () => window.removeEventListener("trips-list-refresh", onRefresh);
+  }, [load]);
+
+  useEffect(() => {
+    const onAssigned = (e) => {
+      const tripId = e?.detail?.tripId;
+      if (tripId == null || tripId === "") return;
+      const id = String(tripId);
+      setTrips((prev) => prev.filter((t) => String(t.id) !== id));
+    };
+    window.addEventListener(TRIP_DRIVER_ASSIGNED_EVENT, onAssigned);
+    return () => window.removeEventListener(TRIP_DRIVER_ASSIGNED_EVENT, onAssigned);
+  }, []);
+
   return { trips, setTrips, loading, error, retry: load };
 }
 
@@ -67,14 +110,14 @@ export default function CreateTripPage() {
   const [isDeletingTrip, setIsDeletingTrip] = useState(false);
   const [driverStatusMap, setDriverStatusMap] = useState({});
   const { searchQuery } = useGlobalSearch();
-  const { can } = usePermissions();
+  const { can, canId } = usePermissions();
   const toast = useToast();
-  const canCreate = can(PERMISSIONS.TRIPS_ADS_CREATE);
-  const canEdit = can(PERMISSIONS.TRIPS_ADS_EDIT);
-  const canDelete = can(PERMISSIONS.TRIPS_ADS_DELETE);
-  const canPublish = can(PERMISSIONS.TRIPS_ADS_PUBLISH);
-  const canAssign = can(PERMISSIONS.TRIPS_OFFERED_ASSIGN);
-  const canChat = can(PERMISSIONS.TRIPS_OFFERED_CHAT);
+  const canCreate = canId(API_PERM.ADD_NEW_TRIP);
+  const canEdit = canId(API_PERM.TRIP_EDIT_OFFERED_PAGE);
+  const canDelete = canId(API_PERM.TRIP_DELETE_OFFERED_PAGE);
+  const canAvailable = canId(API_PERM.TRIP_AVAILABLE_TOGGLE);
+  const canAssign = canId(API_PERM.TRIP_ASSIGN_PAGE);
+  const canChat = canId(API_PERM.TRIP_CHAT_OFFERED);
 
   const filteredTrips = useMemo(
     () => filterByGlobalSearch(trips, searchQuery, (trip) => {
@@ -149,11 +192,18 @@ export default function CreateTripPage() {
   return (
     <div className="w-full space-y-4 p-4" dir="rtl">
 
-      <div className="bg-white rounded-xl px-5 py-3 border border-gray-200/60 shadow-sm flex items-center justify-end">
+      <div className="bg-white rounded-xl px-5 py-3 border border-gray-200/60 shadow-sm flex items-center justify-between gap-3">
         <div className="text-right">
           <h1 className="text-xl font-bold text-[#c9a84c]">قائمة الرحلات المعروضة</h1>
           <p className="text-xs text-gray-400">الرحلات للسائقين المسجلين بالتطبيق</p>
         </div>
+        <button
+          type="button"
+          onClick={() => navigate("/trips")}
+          className="shrink-0 flex items-center gap-1.5 bg-[#c9a84c] text-white text-sm font-semibold px-4 py-2 rounded-lg hover:bg-[#b8973f] transition-colors"
+        >
+          الرحلات المسندة
+        </button>
       </div>
 
       <div className="relative bg-gradient-to-l from-[#b88121] to-[#dca43b] rounded-2xl overflow-hidden min-h-[160px] flex items-center px-10 shadow-sm">
@@ -351,7 +401,7 @@ export default function CreateTripPage() {
                   </button>
                 )}
 
-                {canPublish && (
+                {canAvailable && (
                   <div
                     className="flex items-center justify-center gap-1.5 text-xs py-1.5 px-3 rounded border border-gray-300 bg-white text-gray-700"
                     title={available ? "الرحلة متاحة للسائقين" : "الرحلة موقوفة — تم إسناد سائق"}
@@ -410,17 +460,26 @@ export default function CreateTripPage() {
         onClose={() => setAssignModal({ open: false, tripId: null, tripTotalPrice: "" })}
         onSuccess={(result) => {
           const tripId = assignModal.tripId;
+          setAssignModal({ open: false, tripId: null, tripTotalPrice: "" });
+          if (result?.pendingApproval) {
+            retry();
+            window.dispatchEvent(new CustomEvent("trips-list-refresh"));
+            return;
+          }
           const driverId = result?.driver_id ?? result?.data?.driver_id;
           const driver = result?.driver ?? result?.data?.driver;
-          setDriverStatusMap((prev) => ({ ...prev, [String(tripId)]: true }));
-          setTrips((prev) => prev.map((t) => {
-            if (String(t.id) !== String(tripId)) return t;
-            return {
-              ...t,
-              driver_id: driverId ?? driver?.id ?? t.driver_id,
-              driver: driver ?? (driverId ? { id: driverId } : t.driver),
-            };
-          }));
+          if (driverId || driver) {
+            setDriverStatusMap((prev) => ({ ...prev, [String(tripId)]: true }));
+            setTrips((prev) => prev.map((t) => {
+              if (String(t.id) !== String(tripId)) return t;
+              return {
+                ...t,
+                driver_id: driverId ?? driver?.id ?? t.driver_id,
+                driver: driver ?? (driverId ? { id: driverId } : t.driver),
+              };
+            }));
+          }
+          retry();
           window.dispatchEvent(new CustomEvent("trips-list-refresh"));
         }}
       />

@@ -14,6 +14,7 @@ import {
   passengerRequestAction,
 } from "../services/tripService.js";
 import { fetchBrokerById, fetchPendingTripEditRequests, approveTripEditRequest, rejectTripEditRequest, resolveDriverIdFromEditRequest } from "../services/brokerService.js";
+import { dispatchTripDriverAssigned } from "../services/tripService.js";
 import { fetchSalesList } from "../services/salesService.js";
 import { fetchAllDrivers } from "../services/driverSaleChatService.js";
 import { fetchBanks } from "../services/bankService.js";
@@ -22,13 +23,22 @@ import { normalizeMediaUrl } from "../lib/driverMedia.js";
 import RefundHandleModal from "./approvals/RefundHandleModal";
 import { refundMethodLabel } from "../lib/refundMethods.js";
 import {
+  getDriverBankingData,
+  saveDriverBankingData,
+  bankingStatusFromBalance,
+  parseWalletBalance,
+} from "../lib/driverBanking.js";
+import {
   APPROVAL_FIELD_LABELS,
   buildApprovalChanges,
   buildApprovalLookups,
   enrichApprovalLookups,
+  enrichPaymentRequestLookups,
   formatApprovalChangeValue,
   isTripAssignDriverEdit,
   resolveRequestSubmitter,
+  resolveTripEditSubmitter,
+  resolveRequestSubmitterAccount,
   resolveRequestSourceLabel,
 } from "../lib/approvalChangeDisplay.js";
 import {
@@ -175,6 +185,16 @@ function buildRefundProcessChanges(item) {
 }
 
 const typeOptions = ["الكل", "إسناد سائق", "تعديل رحلة", "سحب عمولة وسيط", "طلب استرداد", "طلبات الدفعات", "طلبات الركاب", "مرتجعات"];
+const sortOptions = [
+  { value: "newest", label: "الأحدث" },
+  { value: "oldest", label: "الأقدم" },
+];
+
+function parseApprovalSortAt(raw) {
+  if (raw == null || raw === "") return 0;
+  const d = new Date(String(raw).replace(" ", "T"));
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
 
 const isPendingRequest = (req) => req.status === "معلق" || String(req.raw?.status ?? "").toLowerCase() === "pending";
 
@@ -251,6 +271,68 @@ function normalizeStatus(raw) {
   return STATUS_MAP[key] || STATUS_MAP[raw] || STATUS_MAP.pending;
 }
 
+/** رقم هاتف السائق من الطلب أو من قائمة السائقين */
+function resolveDriverNumber(item, lookups = null) {
+  if (!item || typeof item !== "object") return "";
+  const direct =
+    item.driverNumber
+    ?? item.driver_number
+    ?? item.driverPhone
+    ?? item.driver_phone
+    ?? item.driver?.phone
+    ?? item.driver?.phone_number
+    ?? item.sender_phone
+    ?? "";
+  if (direct != null && String(direct).trim() !== "") return String(direct).trim();
+
+  const driverId =
+    resolveDriverIdFromEditRequest(item)
+    ?? item.driver_id
+    ?? item.driverId
+    ?? item.driver?.id
+    ?? null;
+  if (driverId == null || driverId === "") return "";
+
+  const records = lookups?.driverRecords;
+  if (!(records instanceof Map)) return "";
+  const d = records.get(String(driverId));
+  if (!d) return "";
+  const phone = d.phone ?? d.phone_number ?? "";
+  return phone != null && String(phone).trim() !== "" ? String(phone).trim() : "";
+}
+
+function matchesApprovalSearch(r, q) {
+  if (!q) return true;
+  const qDigits = q.replace(/\D/g, "");
+  const includesPhone = (value) => {
+    const s = String(value ?? "");
+    if (!s) return false;
+    if (s.includes(q)) return true;
+    if (qDigits.length >= 4) {
+      const digits = s.replace(/\D/g, "");
+      return digits.includes(qDigits);
+    }
+    return false;
+  };
+  const tripHit =
+    String(r.tripId ?? "").includes(q)
+    || String(r.raw?.trip_id ?? "").includes(q)
+    || String(r.raw?.tripId ?? "").includes(q)
+    || String(r.raw?.tripNumber ?? "").includes(q);
+  const driverHit =
+    includesPhone(r.driverNumber)
+    || includesPhone(r.raw?.driver_phone)
+    || includesPhone(r.raw?.driverPhone)
+    || includesPhone(r.raw?.driver?.phone)
+    || String(r.raw?.driver_id ?? "").includes(q)
+    || String(r.raw?.driverId ?? "").includes(q);
+  const employeeHit =
+    String(r.submittedBy ?? "").includes(q)
+    || String(r.submittedAccount ?? "").includes(q)
+    || (Array.isArray(r.sales) && r.sales.some((s) => String(s?.name ?? "").includes(q)));
+  return tripHit || driverHit || employeeHit;
+}
+
 function buildChanges(item, lookups = null) {
   const reqType = String(item.request_type ?? "").toLowerCase();
   if (reqType === "broker_withdraw") {
@@ -272,6 +354,7 @@ function normalizeRequest(item, lookups = null) {
     requestType === "driver_refund" || requestType === "driver_refund_request";
   const isRefundProcess = requestType === "refund" || isDriverBalanceRefundReq;
   const isDriverAssignment = requestType === "driver_assignment";
+  const sortAt = parseApprovalSortAt(created);
 
   let date = "";
   let time = "";
@@ -300,12 +383,15 @@ function normalizeRequest(item, lookups = null) {
     brokerId: item.broker_id ?? null,
     from: item.from ?? trip.from ?? trip.pickup_location ?? trip.origin ?? "",
     to: item.to ?? trip.to ?? trip.dropoff_location ?? trip.destination ?? "",
-    submittedBy: resolveRequestSubmitter(item, lookups),
+    driverNumber: resolveDriverNumber(item, lookups),
+    submittedBy: resolveTripEditSubmitter(item, lookups),
+    submittedAccount: resolveRequestSubmitterAccount(item, lookups),
     submittedFrom: resolveRequestSourceLabel(
       item.submitted_from ?? item.requested_from ?? item.user_role ?? item.source,
     ),
     date,
     time,
+    sortAt,
     changes: buildChanges(item, lookups),
     raw: item,
   };
@@ -322,6 +408,7 @@ function normalizeRefundStatus(raw) {
 function normalizeRefund(item, lookups = null) {
   const statusInfo = normalizeRefundStatus(item.status);
   const created = item.date ?? item.created_at ?? "";
+  const sortAt = parseApprovalSortAt(created);
 
   let date = "";
   let time = "";
@@ -344,16 +431,18 @@ function normalizeRefund(item, lookups = null) {
     from: item.from ?? "",
     to: item.to ?? "",
     driverName: item.driverName ?? "—",
-    driverNumber: item.driverNumber ?? "",
+    driverNumber: resolveDriverNumber(item, lookups) || String(item.driverNumber ?? item.driverPhone ?? ""),
     proposedAmount: item.proposedAmount,
     reason: item.reason ?? "",
     amountPaid: item.amountPaid,
     totalPrice: item.totalPrice,
     sales: item.sales ?? [],
     submittedBy: resolveRequestSubmitter(item, lookups),
+    submittedAccount: resolveRequestSubmitterAccount(item, lookups),
     submittedFrom: resolveRequestSourceLabel(item.submitted_from ?? item.source),
     date,
     time,
+    sortAt,
     raw: item,
   };
 }
@@ -361,6 +450,7 @@ function normalizeRefund(item, lookups = null) {
 function normalizePaymentRequest(item, lookups = null) {
   const statusInfo = normalizeStatus(item.status);
   const created = item.created_at ?? "";
+  const sortAt = parseApprovalSortAt(created);
 
   let date = "";
   let time = "";
@@ -397,6 +487,7 @@ function normalizePaymentRequest(item, lookups = null) {
     tripId: item.trip_id,
     senderName: senderName || "—",
     driverName: driverLabel,
+    driverNumber: resolveDriverNumber(item, lookups),
     paidAmount: item.paid_amount,
     fromAccount: item.from_account,
     toAccount: item.to_account,
@@ -413,11 +504,13 @@ function normalizePaymentRequest(item, lookups = null) {
     notes: item.notes ?? "",
     detailRows,
     submittedBy: resolvePaymentCreatedBy(item, lookups),
+    submittedAccount: resolveRequestSubmitterAccount(item, lookups),
     submittedFrom: resolveRequestSourceLabel(
       item.submitted_from ?? item.requested_from ?? item.source,
     ),
     date,
     time,
+    sortAt,
     raw: item,
   };
 }
@@ -425,6 +518,7 @@ function normalizePaymentRequest(item, lookups = null) {
 function normalizePassengerRequest(item, lookups = null) {
   const statusInfo = normalizeStatus(item.status ?? item.request_status);
   const created = item.created_at ?? item.date ?? "";
+  const sortAt = parseApprovalSortAt(created);
   const actionRaw = String(item.request_type ?? item.action ?? item.type ?? item.operation ?? "add").toLowerCase();
   const isDelete = actionRaw.includes("delete") || actionRaw.includes("حذف") || actionRaw === "remove";
 
@@ -464,11 +558,13 @@ function normalizePassengerRequest(item, lookups = null) {
     endLng: item.end_lng,
     notes: item.notes ?? "",
     submittedBy: resolveRequestSubmitter(item, lookups),
+    submittedAccount: resolveRequestSubmitterAccount(item, lookups),
     submittedFrom: resolveRequestSourceLabel(
       item.submitted_from ?? item.requested_from ?? item.source,
     ),
     date,
     time,
+    sortAt,
     raw: item,
   };
 }
@@ -483,18 +579,50 @@ function parseList(data) {
 }
 
 function unwrapChangesObject(item) {
-  let ch = item?.changes;
-  if (typeof ch === "string") {
-    try {
-      ch = JSON.parse(ch);
-    } catch {
-      return item;
+  const ch = (() => {
+    let cur = item?.changes;
+    for (let i = 0; i < 3; i += 1) {
+      if (typeof cur !== "string") break;
+      try {
+        cur = JSON.parse(cur.trim());
+      } catch {
+        return item?.changes;
+      }
     }
-  }
+    return cur;
+  })();
   if (ch && typeof ch === "object" && !Array.isArray(ch)) {
     return { ...item, changes: ch };
   }
   return item;
+}
+
+/** بعد قبول إسناد برصيد — تطبيق wallet_balance من changes (أو خصم paid_amount) */
+function applyWalletBalanceAfterAssignmentApprove(raw, driverId) {
+  if (!driverId) return;
+  const ch = raw?.changes && typeof raw.changes === "object" && !Array.isArray(raw.changes)
+    ? raw.changes
+    : {};
+  const receiverType = String(ch.receiver_type ?? raw?.receiver_type ?? "").toLowerCase();
+  if (receiverType !== "wallet" && receiverType !== "رصيد") return;
+
+  let nextBalance = parseWalletBalance(ch.wallet_balance ?? ch.driver_balance);
+  if (!Number.isFinite(nextBalance)) {
+    const paid = Number(ch.paid_amount ?? ch.amount_paid ?? 0) || 0;
+    if (paid <= 0) return;
+    const current = getDriverBankingData({ id: driverId })?.balance ?? 0;
+    nextBalance = Number(current) - paid;
+  }
+
+  const bankingStatus =
+    ch.banking_status
+    ?? ch.driver_banking_status
+    ?? bankingStatusFromBalance(nextBalance);
+
+  saveDriverBankingData(String(driverId), {
+    balance: nextBalance,
+    bankingStatus,
+  });
 }
 
 async function enrichBrokerWithdrawRequests(list) {
@@ -536,6 +664,7 @@ export default function ApprovalsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [typeFilter, setTypeFilter] = useState("الكل");
+  const [sortOrder, setSortOrder] = useState("newest");
   const { searchQuery, setSearchQuery } = useGlobalSearch();
   const [actionLoading, setActionLoading] = useState(null);
   const [refundModal, setRefundModal] = useState(null);
@@ -579,15 +708,29 @@ export default function ApprovalsPage() {
           return [];
         }),
       ]);
-      const lookups = buildApprovalLookups({
-        sales: salesList,
-        drivers: driversList,
-        banks: banksList,
-        accounts: accountsList,
-      });
+      const lookups = {
+        ...buildApprovalLookups({
+          sales: salesList,
+          drivers: driversList,
+          banks: banksList,
+          accounts: accountsList,
+        }),
+        driverRecords: (() => {
+          const map = new Map();
+          for (const d of driversList ?? []) {
+            if (!d) continue;
+            for (const key of [d.id, d.user_id, d.firebase_uid, d.uid, d.driver_id]) {
+              if (key != null && key !== "") map.set(String(key), d);
+            }
+          }
+          return map;
+        })(),
+      };
       const rawEditList = Array.isArray(editList) ? editList.map(unwrapChangesObject) : [];
       const enrichedEdits = rawEditList.length ? await enrichBrokerWithdrawRequests(rawEditList) : [];
       await enrichApprovalLookups(enrichedEdits, lookups);
+      const paymentsRaw = Array.isArray(paymentsData) ? paymentsData : [];
+      await enrichPaymentRequestLookups(paymentsRaw, lookups);
       const pendingEditRefundTripIds = new Set(
         rawEditList
           .filter(
@@ -600,7 +743,7 @@ export default function ApprovalsPage() {
       const editById = new Map(rawEditList.map((r) => [String(r.id), r]));
       setRequests(enrichedEdits.map((item) => normalizeRequest(item, lookups)).filter(isPendingRequest));
       setPaymentRequests(
-        paymentsData
+        paymentsRaw
           .map((item) =>
             normalizePaymentRequest(enrichPaymentRequestFromEdit(item, editById), lookups),
           )
@@ -635,12 +778,34 @@ export default function ApprovalsPage() {
     try {
       const req = requests.find((r) => String(r.id) === String(id));
       const raw = req?.raw ?? req;
+      const isDriverAssignment =
+        String(raw?.request_type ?? "").toLowerCase() === "driver_assignment"
+        || req?.type === "إسناد سائق";
+      const isRefundEdit =
+        String(raw?.request_type ?? "").toLowerCase() === "refund"
+        || req?.type === "طلب استرداد";
       let driverId = resolveDriverIdFromEditRequest(raw);
       const tripId = req?.tripId ?? raw?.trip_id;
-      if (!driverId && tripId) {
-        driverId = await resolveDriverIdForTrip(tripId);
+      if (!driverId && tripId && !isRefundEdit) {
+        driverId = await resolveDriverIdForTrip(tripId, raw);
+      }
+      if (isDriverAssignment && !driverId) {
+        alert("لا يمكن الموافقة — معرّف السائق غير متوفر في طلب الإسناد");
+        return;
       }
       await approveTripEditRequest(id, { driver_id: driverId, editRequestRow: raw });
+      if (isDriverAssignment && tripId) {
+        applyWalletBalanceAfterAssignmentApprove(raw, driverId);
+        dispatchTripDriverAssigned({
+          tripId,
+          driverId,
+        });
+      } else {
+        window.dispatchEvent(
+          new CustomEvent("trips-list-refresh", { detail: { afterAssign: true } }),
+        );
+      }
+      setRequests((prev) => prev.filter((r) => String(r.id) !== String(id)));
       window.dispatchEvent(new CustomEvent("drivers-list-refresh"));
       fetchAll();
     } catch (err) {
@@ -655,6 +820,8 @@ export default function ApprovalsPage() {
     setActionLoading(id);
     try {
       await rejectTripEditRequest(id);
+      setRequests((prev) => prev.filter((r) => String(r.id) !== String(id)));
+      window.dispatchEvent(new CustomEvent("trips-list-refresh"));
       fetchAll();
     } catch (err) {
       console.error("handleReject error:", err);
@@ -669,17 +836,19 @@ export default function ApprovalsPage() {
     setActionLoading(key);
     try {
       const req = paymentRequests.find((r) => String(r.id) === String(id));
-      const tripId = req?.tripId ?? req?.raw?.trip_id;
+      const raw = req?.raw ?? req;
+      const tripId = req?.tripId ?? raw?.trip_id;
       if (!tripId) {
         alert("معرّف الرحلة غير متوفر في طلب الدفعة");
         return;
       }
-      const driverId = await resolveDriverIdForTrip(tripId);
+      const driverId = await resolveDriverIdForTrip(tripId, raw);
       if (!driverId) {
         alert("لا يوجد سائق مسند لهذه الرحلة — لا يمكن إتمام الموافقة");
         return;
       }
       await approvePaymentRequest(id, { driver_id: driverId });
+      window.dispatchEvent(new CustomEvent("trips-list-refresh"));
       fetchAll();
     } catch (err) {
       console.error("handleApprovePayment error:", err);
@@ -733,23 +902,22 @@ export default function ApprovalsPage() {
 
   const allItems = [...requests, ...paymentRequests, ...passengerRequests, ...refunds];
 
-  const filtered = allItems.filter((r) => {
-    const matchType = typeFilter === "الكل" || r.type === typeFilter;
-    const q = searchQuery.trim();
-    const matchSearch =
-      q === "" ||
-      String(r.title ?? "").includes(q) ||
-      String(r.submittedBy ?? "").includes(q) ||
-      String(r.driverName ?? "").includes(q) ||
-      String(r.paidAmount ?? "").includes(q) ||
-      String(r.notes ?? "").includes(q) ||
-      String(r.id).includes(q) ||
-      String(r.tripId ?? "").includes(q) ||
-      String(r.passengerName ?? "").includes(q) ||
-      String(r.requestKind ?? "").includes(q) ||
-      (r.type === "طلب استرداد" && String(r.raw?.trip_id ?? "").includes(q));
-    return matchType && matchSearch;
-  });
+  const filtered = allItems
+    .filter((r) => {
+      const matchType = typeFilter === "الكل" || r.type === typeFilter;
+      const matchSearch = matchesApprovalSearch(r, searchQuery.trim());
+      return matchType && matchSearch;
+    })
+    .sort((a, b) => {
+      const aAt = Number(a.sortAt) || 0;
+      const bAt = Number(b.sortAt) || 0;
+      if (aAt !== bAt) {
+        return sortOrder === "oldest" ? aAt - bAt : bAt - aAt;
+      }
+      const aId = Number(a.id) || 0;
+      const bId = Number(b.id) || 0;
+      return sortOrder === "oldest" ? aId - bId : bId - aId;
+    });
 
   const renderEditRequest = (req) => {
     const config = typeConfig[req.type] || typeConfig["تعديل رحلة"];
@@ -796,10 +964,15 @@ export default function ApprovalsPage() {
             </p>
           )}
           {isAssignPaymentLayout ? (
-            <RequestSubmitterLine name={req.submittedBy} source={req.submittedFrom} />
+            <RequestSubmitterLine
+              name={req.submittedBy}
+              account={req.submittedAccount}
+              source={req.submittedFrom}
+            />
           ) : (
             <RequestSubmitterLine
               name={req.submittedBy}
+              account={req.submittedAccount}
               source={req.submittedFrom}
               className="text-xs text-gray-500 text-right mt-1"
             />
@@ -830,13 +1003,20 @@ export default function ApprovalsPage() {
                 {req.changes.map((ch, ci) => {
                   const value = displayValue(ch);
                   if (!value || value === "—") return null;
+                  if (!ch.label || /^[a-z][a-z0-9_]*$/i.test(String(ch.label))) return null;
                   const highlight = ch.label === "المبلغ المدفوع";
+                  const isImage =
+                    ch.isImage
+                    || ch.label === "صورة التحويل"
+                    || ch.fieldKey === "transfer_image"
+                    || ch.fieldKey === "transfer_image_url";
                   return (
                     <PaymentDetailLine
                       key={`${ch.label}-${ci}`}
                       label={ch.label}
                       value={value}
                       highlight={highlight}
+                      isImage={isImage}
                     />
                   );
                 })}
@@ -907,7 +1087,11 @@ export default function ApprovalsPage() {
 
         <div className="text-right space-y-1">
           <p className="text-base font-bold text-gray-900">رحلة #{req.tripId}</p>
-          <RequestSubmitterLine name={req.submittedBy} source={req.submittedFrom} />
+          <RequestSubmitterLine
+            name={req.submittedBy}
+            account={req.submittedAccount}
+            source={req.submittedFrom}
+          />
           <PaymentDetailLine label="اسم المرسل" value={req.senderName !== "—" ? req.senderName : null} />
           {(req.date || req.time) && (
             <p className="text-sm text-gray-600 text-right">
@@ -1012,6 +1196,7 @@ export default function ApprovalsPage() {
           </p>
           <RequestSubmitterLine
             name={req.submittedBy}
+            account={req.submittedAccount}
             source={req.submittedFrom}
             className="text-xs text-gray-500 text-right"
           />
@@ -1110,6 +1295,7 @@ export default function ApprovalsPage() {
           </p>
           <RequestSubmitterLine
             name={req.submittedBy}
+            account={req.submittedAccount}
             source={req.submittedFrom}
             className="text-xs text-gray-500 text-right"
           />
@@ -1160,7 +1346,7 @@ export default function ApprovalsPage() {
 
       <div className="bg-white rounded-2xl shadow-sm p-5 space-y-4">
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="flex flex-col gap-1">
             <label className="text-xs text-gray-500 text-right">نوع الطلب</label>
             <select
@@ -1174,6 +1360,18 @@ export default function ApprovalsPage() {
             </select>
           </div>
           <div className="flex flex-col gap-1">
+            <label className="text-xs text-gray-500 text-right">الترتيب</label>
+            <select
+              value={sortOrder}
+              onChange={(e) => setSortOrder(e.target.value)}
+              className="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 text-gray-600 text-right"
+            >
+              {sortOptions.map((s) => (
+                <option key={s.value} value={s.value}>{s.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
             <label className="text-xs text-gray-500 text-right">بحث</label>
             <div className="flex items-center gap-2 border border-gray-200 rounded-lg px-3 py-2">
               <svg className="w-4 h-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1182,7 +1380,7 @@ export default function ApprovalsPage() {
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث برقم الطلب أو الرحلة أو اسم الموظف..."
+                placeholder="ابحث برقم الرحلة أو رقم السواق أو اسم الموظف..."
                 className="bg-transparent text-sm outline-none w-full placeholder-gray-300 text-right"
                 dir="rtl"
               />

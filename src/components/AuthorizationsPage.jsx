@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Plus, Trash2, Save, GripVertical } from "lucide-react";
+import { usePermissions } from "../hooks/usePermissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { fetchRoles } from "../services/roleService.js";
 import { useToast } from "../lib/toast";
 import {
@@ -11,6 +13,8 @@ import { modalInputClass } from "./ui/AppModal";
 
 export default function AuthorizationsPage() {
   const toast = useToast();
+  const { canId } = usePermissions();
+  const canEdit = canId(API_PERM.SURANCE_ADD);
   const [roles, setRoles] = useState([]);
   const [rolesLoading, setRolesLoading] = useState(true);
   const [chains, setChains] = useState(() => loadApprovalChains());
@@ -98,6 +102,7 @@ export default function AuthorizationsPage() {
             حدّدي سلسلة المعتمدين لكل نوع طلب — أضيفي معتمد جديد في أي وقت
           </p>
         </div>
+        {canEdit && (
         <button
           type="button"
           onClick={handleSave}
@@ -107,7 +112,14 @@ export default function AuthorizationsPage() {
           <Save className="w-4 h-4" />
           {saving ? "جاري الحفظ..." : "حفظ"}
         </button>
+        )}
       </div>
+
+      {!canEdit && (
+        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-4 py-2.5 text-right">
+          لديك صلاحية عرض الاعتمادات فقط. لتعديل السلاسل أو الحفظ، فعّلي صلاحية «اضافة اعتماد» للدور.
+        </p>
+      )}
 
       <div className="space-y-4">
         {chains.map((chain) => (
@@ -122,6 +134,7 @@ export default function AuthorizationsPage() {
                   {chain.approvers.length} مستوى اعتماد
                 </p>
               </div>
+              {canEdit && (
               <button
                 type="button"
                 onClick={() => addApprover(chain.typeId)}
@@ -130,6 +143,7 @@ export default function AuthorizationsPage() {
                 <Plus className="w-3.5 h-3.5" />
                 إضافة معتمد
               </button>
+              )}
             </div>
 
             <div className="p-4 sm:p-5">
@@ -146,6 +160,7 @@ export default function AuthorizationsPage() {
                           المعتمد {index + 1}
                         </span>
                       </div>
+                      {canEdit && (
                       <button
                         type="button"
                         onClick={() => removeApprover(chain.typeId, approver.id)}
@@ -154,11 +169,12 @@ export default function AuthorizationsPage() {
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
+                      )}
                     </div>
                     <select
                       value={approver.roleId}
                       onChange={(e) => setApproverRole(chain.typeId, approver.id, e.target.value)}
-                      disabled={rolesLoading}
+                      disabled={rolesLoading || !canEdit}
                       className={`${modalInputClass} text-sm`}
                     >
                       <option value="">
@@ -173,6 +189,7 @@ export default function AuthorizationsPage() {
                   </div>
                 ))}
 
+                {canEdit && (
                 <button
                   type="button"
                   onClick={() => addApprover(chain.typeId)}
@@ -181,6 +198,7 @@ export default function AuthorizationsPage() {
                   <Plus className="w-5 h-5" />
                   <span className="text-xs font-bold">معتمد {chain.approvers.length + 1}</span>
                 </button>
+                )}
               </div>
             </div>
           </div>

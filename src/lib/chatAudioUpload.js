@@ -5,6 +5,7 @@ export const API_AUDIO_EXTENSIONS = new Set([
   "m4a",
   "aac",
   "ogg",
+  "oga",
   "opus",
   "amr",
   "mp4",
@@ -15,6 +16,23 @@ export const API_AUDIO_EXTENSIONS = new Set([
   "caf",
   "flac",
   "wma",
+]);
+
+const UPLOAD_READY_EXTENSIONS = new Set([
+  "wav",
+  "mp3",
+  "mpeg",
+  "mpga",
+  "m4a",
+  "aac",
+  "ogg",
+  "oga",
+  "opus",
+  "amr",
+  "3gp",
+  "3gpp",
+  "caf",
+  "flac",
 ]);
 
 export function isAudioFile(file) {
@@ -31,12 +49,12 @@ export function fileExtension(file) {
   return m ? m[1].toLowerCase() : "";
 }
 
-/** امتداد ملف الرفع من MIME (متوافق مع تحقق السيرفر) */
+/** امتداد ملف الرفع من MIME (متوافق مع تحقق السيرفر — بدون webm) */
 export function audioExtensionForMime(mime = "") {
   const base = String(mime || "").split(";")[0].trim().toLowerCase();
-  if (!base || !base.startsWith("audio/")) return "m4a";
+  if (!base || !base.startsWith("audio/")) return "wav";
   const sub = base.slice("audio/".length);
-  if (sub === "webm") return "webm";
+  if (sub === "webm") return "wav";
   if (sub === "mpeg" || sub === "mp3") return "mp3";
   if (sub === "mp4" || sub === "x-m4a" || sub === "m4a") return "m4a";
   if (sub === "wav" || sub === "x-wav") return "wav";
@@ -46,17 +64,19 @@ export function audioExtensionForMime(mime = "") {
   if (sub === "3gpp" || sub === "3gp") return "3gp";
   if (sub === "caf") return "caf";
   if (sub === "flac") return "flac";
-  return sub.replace(/[^a-z0-9]/g, "") || "m4a";
+  const cleaned = sub.replace(/[^a-z0-9]/g, "");
+  return UPLOAD_READY_EXTENSIONS.has(cleaned) ? cleaned : "wav";
 }
 
 export function pickRecorderMimeType() {
   if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
+  // webm/ogg يُحوَّلان إلى wav بشكل موثوق؛ mp4 من المتصفح غالباً يُرفض من Laravel كـ m4a
   const candidates = [
-    "audio/mp4",
     "audio/webm;codecs=opus",
     "audio/webm",
     "audio/ogg;codecs=opus",
     "audio/ogg",
+    "audio/mp4",
     "audio/aac",
     "audio/mpeg",
   ];
@@ -116,55 +136,98 @@ function encodeWavBlob(audioBuffer, { sampleRate = 16000 } = {}) {
 
 async function convertToWavFile(file) {
   const arrayBuffer = await file.arrayBuffer();
+  if (!arrayBuffer || arrayBuffer.byteLength < 44) {
+    throw new Error("ملف الصوت فارغ أو تالف");
+  }
   const ctx = new AudioContext();
   try {
-    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    const copy = arrayBuffer.slice(0);
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(copy);
+    } catch {
+      decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+    }
     const wavBlob = encodeWavBlob(decoded, { sampleRate: 16000 });
     const name = withExtension(file.name, "wav");
     return new File([wavBlob], name, { type: "audio/wav", lastModified: Date.now() });
+  } catch {
+    throw new Error("تعذر تحويل التسجيل إلى wav — جرّبي مرة أخرى أو متصفحاً آخر");
   } finally {
     await ctx.close().catch(() => {});
   }
 }
 
+/** تسجيل من الميكروفون في الواجهة (voice-1739….wav) */
+export function isBrowserVoiceRecording(file) {
+  return /^voice-\d+\./i.test(String(file?.name || ""));
+}
+
+/** امتدادات الصوت التي يقبلها Laravel في attachments.0 (من رسالة التحقق) */
+const LARAVEL_AUDIO_MIMES = new Set([
+  "mp3",
+  "wav",
+  "ogg",
+  "oga",
+  "opus",
+  "m4a",
+  "aac",
+]);
+
 function needsWavConversion(file) {
   const mime = String(file?.type || "").toLowerCase();
   const ext = fileExtension(file);
+  if (isBrowserVoiceRecording(file)) return true;
   if (mime.includes("webm") || ext === "webm") return true;
-  if (ext && !API_AUDIO_EXTENSIONS.has(ext)) return true;
-  if (!ext && mime.startsWith("audio/") && mime.includes("webm")) return true;
+  if (mime.includes("mp4") || ext === "mp4") return true;
+  if (mime === "application/octet-stream") return true;
+  if (ext && !LARAVEL_AUDIO_MIMES.has(ext)) return true;
+  if (!ext && mime.startsWith("audio/")) {
+    const sub = mime.split(";")[0].replace("audio/", "");
+    if (!LARAVEL_AUDIO_MIMES.has(sub)) return true;
+  }
   return false;
 }
 
+function renameAudioFile(file, ext, mime) {
+  const safeExt = UPLOAD_READY_EXTENSIONS.has(ext) ? ext : "wav";
+  const safeMime =
+    mime && mime.startsWith("audio/") && !mime.includes("webm")
+      ? mime.split(";")[0]
+      : safeExt === "m4a"
+        ? "audio/mp4"
+        : `audio/${safeExt === "mpga" ? "mpeg" : safeExt}`;
+  const name = withExtension(file.name, safeExt);
+  return new File([file], name, {
+    type: safeMime,
+    lastModified: file.lastModified ?? Date.now(),
+  });
+}
+
 /**
- * يضبط اسم/امتداد الملف للرفع. webm (تسجيل Chrome/Edge) يُحوَّل إلى wav لأن الـ API لا يقبل webm.
+ * يضبط ملف الصوت للرفع. تسجيل المتصفح (webm) يُحوَّل إلى wav لأن الـ API لا يقبل webm.
  */
 export async function prepareAudioFileForUpload(file) {
   if (!file || !isAudioFile(file)) return file;
 
   if (needsWavConversion(file)) {
-    try {
-      return await convertToWavFile(file);
-    } catch {
-      // fallback: امتداد wav مع نفس البيانات أحياناً يمرّ إن فشل فك الترميز
-    }
+    return convertToWavFile(file);
   }
 
-  const mime = String(file.type || "audio/m4a").split(";")[0];
-  const ext = audioExtensionForMime(mime);
-  const safeExt = API_AUDIO_EXTENSIONS.has(ext) ? ext : "m4a";
-  if (fileExtension(file) === safeExt) return file;
-
-  const name = withExtension(file.name, safeExt);
-  return new File([file], name, {
-    type: mime.startsWith("audio/") ? mime : `audio/${safeExt === "m4a" ? "mp4" : safeExt}`,
-    lastModified: file.lastModified ?? Date.now(),
-  });
+  const mime = String(file.type || "audio/wav").split(";")[0].toLowerCase();
+  const ext = fileExtension(file) || audioExtensionForMime(mime);
+  if (fileExtension(file) === ext && mime.startsWith("audio/") && !mime.includes("webm")) {
+    return file;
+  }
+  return renameAudioFile(file, ext, mime);
 }
 
 export function audioUploadFileName(file, index = 0) {
   const mime = String(file?.type || "");
   const ext = audioExtensionForMime(mime);
-  const safeExt = API_AUDIO_EXTENSIONS.has(ext) ? ext : "wav";
+  const safeExt = UPLOAD_READY_EXTENSIONS.has(ext) ? ext : "wav";
   return file?.name || `voice-${index + 1}.${safeExt}`;
 }

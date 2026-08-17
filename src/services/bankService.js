@@ -1,4 +1,6 @@
-const API_BASE = "https://drivo1.elmoroj.com/api";
+import { trackedFetch } from "../lib/trackedApi.js";
+
+const API_BASE = "/api";
 
 function asList(json) {
   if (Array.isArray(json)) return json;
@@ -35,11 +37,18 @@ export function bankFormFromItem(item) {
 }
 
 export function buildBankPayload(form) {
+  const bankName = String(form.bank_name ?? form.name ?? "").trim();
+  const accountName = String(form.account_name ?? "").trim();
+  const iban = String(form.iban ?? "").trim();
+  // عمود account_number في DB NOT NULL — لازم قيمة غير فاضية دائماً
+  const accountNumber = String(
+    form.account_number || form.bank_number || iban || accountName || bankName || "N/A",
+  ).trim();
   return {
-    bank_name: String(form.bank_name ?? form.name ?? "").trim(),
-    account_name: String(form.account_name ?? "").trim(),
-    account_number: String(form.account_number ?? form.bank_number ?? "").trim(),
-    iban: String(form.iban ?? "").trim(),
+    bank_name: bankName,
+    account_name: accountName,
+    account_number: accountNumber,
+    iban: iban || accountNumber,
   };
 }
 
@@ -54,7 +63,7 @@ export function applyBankSelection(bank) {
   return {
     bank_id: String(bank.id),
     bank_name: bank.bank_name ?? bank.name ?? "",
-    recipient_account: bank.account_number ?? bank.bank_number ?? "",
+    recipient_account: String(bank.iban || bank.account_number || bank.bank_number || "").trim(),
   };
 }
 
@@ -73,7 +82,7 @@ export async function fetchBanks(signal) {
 }
 
 export async function createBank(payload) {
-  const res = await fetch(`${API_BASE}/banks`, {
+  const res = await trackedFetch(`${API_BASE}/banks`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -87,7 +96,7 @@ export async function createBank(payload) {
 }
 
 export async function updateBank(id, payload) {
-  const res = await fetch(`${API_BASE}/banks/${id}`, {
+  const res = await trackedFetch(`${API_BASE}/banks/${id}`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -101,7 +110,7 @@ export async function updateBank(id, payload) {
 }
 
 export async function deleteBank(id) {
-  const res = await fetch(`${API_BASE}/banks/${id}`, {
+  const res = await trackedFetch(`${API_BASE}/banks/${id}`, {
     method: "DELETE",
     headers: { Accept: "application/json" },
   });

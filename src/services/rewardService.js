@@ -1,4 +1,5 @@
 import { getIdToken } from "./authService.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -25,7 +26,7 @@ export async function fetchRewardSettings() {
 }
 
 export async function updateRewardSettings(payload) {
-  const res = await fetch(`${BASE}/admin/rewards/settings/update`, {
+  const res = await trackedFetch(`${BASE}/admin/rewards/settings/update`, {
     method: "POST",
     headers: await authHeaders(true),
     body: JSON.stringify(payload),

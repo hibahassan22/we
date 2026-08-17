@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import AppModal from "./ui/AppModal";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import {
   fetchBanks,
   createBank,
@@ -9,6 +10,14 @@ import {
   deleteBank,
   bankFormFromItem,
 } from "../services/bankService.js";
+import {
+  fetchNationalities,
+  createNationality,
+  updateNationality,
+  deleteNationality,
+  reorderNationalities,
+} from "../services/nationalityService.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -171,17 +180,6 @@ function BankFormFields({ form, setForm, disabled }) {
         />
       </div>
       <div className="space-y-1">
-        <label className="text-xs text-gray-500 text-right block">رقم الحساب</label>
-        <input
-          value={form.account_number}
-          onChange={(e) => setForm((p) => ({ ...p, account_number: e.target.value }))}
-          placeholder="1234567890"
-          className="w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 text-left placeholder-gray-300"
-          dir="ltr"
-          disabled={disabled}
-        />
-      </div>
-      <div className="space-y-1">
         <label className="text-xs text-gray-500 text-right block">الآيبان</label>
         <input
           value={form.iban}
@@ -231,8 +229,13 @@ function EditBtn({ onClick }) {
 
 // ======= Tab: أنواع المصروفات =======
 function ExpenseTypesTab() {
-  const { can } = usePermissions();
-  const canMutate = can(PERMISSIONS.SYSTEM_EDIT);
+  const { can, canId } = usePermissions();
+  const canAdd =
+    canId(API_PERM.EXPENSE_ADD) || can(PERMISSIONS.EXPENSE_TYPE_ADD) || can(PERMISSIONS.SYSTEM_EDIT);
+  const canEdit =
+    canId(API_PERM.EXPENSE_EDIT) || can(PERMISSIONS.EXPENSE_TYPE_EDIT) || can(PERMISSIONS.SYSTEM_EDIT);
+  const canDelete =
+    canId(API_PERM.EXPENSE_DELETE) || can(PERMISSIONS.EXPENSE_TYPE_DELETE) || can(PERMISSIONS.SYSTEM_EDIT);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -271,7 +274,7 @@ function ExpenseTypesTab() {
     if (!form.type.trim()) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/expenses`, {
+      const r = await trackedFetch(`${BASE}/expenses`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -315,7 +318,7 @@ function ExpenseTypesTab() {
     if (!editingItem || !editForm.type.trim()) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/expenses/${editingItem.id}`, {
+      const r = await trackedFetch(`${BASE}/expenses/${editingItem.id}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -340,7 +343,7 @@ function ExpenseTypesTab() {
     if (!deletingItem) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/expenses/${deletingItem.id}`, {
+      const r = await trackedFetch(`${BASE}/expenses/${deletingItem.id}`, {
         method: "DELETE",
         headers: { Accept: "application/json" },
       });
@@ -364,7 +367,7 @@ function ExpenseTypesTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        {canMutate && (
+        {canAdd && (
         <button
           onClick={() => { setForm(EMPTY_EXPENSE); setShowModal(true); }}
           className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors"
@@ -410,8 +413,8 @@ function ExpenseTypesTab() {
                 )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {canMutate && <DeleteBtn onClick={() => setDeletingItem(item)} />}
-                {canMutate && <EditBtn onClick={() => handleEditClick(item)} />}
+                {canDelete && <DeleteBtn onClick={() => setDeletingItem(item)} />}
+                {canEdit && <EditBtn onClick={() => handleEditClick(item)} />}
               </div>
             </div>
           ))}
@@ -506,8 +509,10 @@ function ExpenseTypesTab() {
 
 // ======= Tab: البنوك =======
 function BanksTab() {
-  const { can } = usePermissions();
-  const canMutate = can(PERMISSIONS.SYSTEM_EDIT);
+  const { canId } = usePermissions();
+  const canAdd = canId(API_PERM.BANK_ADD);
+  const canEdit = canId(API_PERM.BANK_UPDATE);
+  const canDelete = canId(API_PERM.BANK_DELETE);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -540,7 +545,10 @@ function BanksTab() {
     if (!canSubmitForm(form)) return;
     setActionLoading(true);
     try {
-      await createBank(form);
+      await createBank({
+        ...form,
+        account_number: form.account_number?.trim() || form.iban.trim(),
+      });
       setForm(EMPTY_BANK);
       setShowModal(false);
       loadBanks();
@@ -561,7 +569,10 @@ function BanksTab() {
     if (!editingItem || !canSubmitForm(editForm)) return;
     setActionLoading(true);
     try {
-      await updateBank(editingItem.id, editForm);
+      await updateBank(editingItem.id, {
+        ...editForm,
+        account_number: editForm.account_number?.trim() || editForm.iban.trim(),
+      });
       setEditingItem(null);
       setEditForm(EMPTY_BANK);
       loadBanks();
@@ -589,12 +600,12 @@ function BanksTab() {
   };
 
   const canSubmitForm = (f) =>
-    f.bank_name.trim() && f.account_name.trim() && f.account_number.trim() && f.iban.trim();
+    f.bank_name.trim() && f.account_name.trim() && f.iban.trim();
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        {canMutate && (
+        {canAdd && (
           <button
             onClick={() => { setForm(EMPTY_BANK); setShowModal(true); }}
             className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors"
@@ -633,12 +644,11 @@ function BanksTab() {
               <div className="text-right space-y-0.5 min-w-0">
                 <p className="text-sm font-semibold text-gray-800">{item.bank_name || item.name}</p>
                 <p className="text-xs text-gray-500">{item.account_name || "—"}</p>
-                <p className="text-xs text-gray-400" dir="ltr">{item.account_number || item.bank_number}</p>
-                {item.iban && <p className="text-[11px] text-gray-400 truncate" dir="ltr">{item.iban}</p>}
+                {item.iban && <p className="text-xs text-gray-400 truncate" dir="ltr">{item.iban}</p>}
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {canMutate && <DeleteBtn onClick={() => setDeletingItem(item)} />}
-                {canMutate && <EditBtn onClick={() => handleEditClick(item)} />}
+                {canDelete && <DeleteBtn onClick={() => setDeletingItem(item)} />}
+                {canEdit && <EditBtn onClick={() => handleEditClick(item)} />}
               </div>
             </div>
           ))}
@@ -887,8 +897,10 @@ function TargetsTab() {
 
 // ======= Tab: المدن =======
 function CitiesTab() {
-  const { can } = usePermissions();
-  const canMutate = can(PERMISSIONS.SYSTEM_EDIT);
+  const { canId } = usePermissions();
+  const canAdd = canId(API_PERM.ADD_CITY);
+  const canEdit = canId(API_PERM.EDIT_CITY);
+  const canDelete = canId(API_PERM.REMOVE_CITY);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -928,7 +940,7 @@ function CitiesTab() {
     if (!newCity.trim()) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/cities`, {
+      const r = await trackedFetch(`${BASE}/cities`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -954,7 +966,7 @@ function CitiesTab() {
     if (!editingCity || !editCityName.trim()) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/cities/${editingCity.id}`, {
+      const r = await trackedFetch(`${BASE}/cities/${editingCity.id}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -980,7 +992,7 @@ function CitiesTab() {
     if (!deletingCity) return;
     setActionLoading(true);
     try {
-      const r = await fetch(`${BASE}/cities/${deletingCity.id}`, {
+      const r = await trackedFetch(`${BASE}/cities/${deletingCity.id}`, {
         method: "DELETE",
         headers: { "Accept": "application/json" },
       });
@@ -1005,7 +1017,7 @@ function CitiesTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        {canMutate && (
+        {canAdd && (
         <button
           onClick={() => setShowModal(true)}
           className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors"
@@ -1043,8 +1055,8 @@ function CitiesTab() {
             <div key={city.id} className="flex items-center justify-between bg-[#faf7f0] border border-gray-100 rounded-xl px-4 py-3">
               <span className="text-sm text-gray-700 font-medium">{city.name}</span>
               <div className="flex items-center gap-2">
-                {canMutate && <DeleteBtn onClick={() => setDeletingCity(city)} />}
-                {canMutate && <EditBtn onClick={() => handleEditClick(city)} />}
+                {canDelete && <DeleteBtn onClick={() => setDeletingCity(city)} />}
+                {canEdit && <EditBtn onClick={() => handleEditClick(city)} />}
               </div>
             </div>
           ))}
@@ -1151,17 +1163,391 @@ function CitiesTab() {
   );
 }
 
+// ======= Tab: الجنسيات =======
+function NationalitiesTab() {
+  const { can, canId } = usePermissions();
+  const canAdd =
+    canId(API_PERM.NATIONALITY_ADD) || can(PERMISSIONS.NATIONALITY_ADD) || can(PERMISSIONS.SYSTEM_EDIT);
+  const canEdit =
+    canId(API_PERM.NATIONALITY_UPDATE) || can(PERMISSIONS.NATIONALITY_EDIT) || can(PERMISSIONS.SYSTEM_EDIT);
+  const canDelete =
+    canId(API_PERM.NATIONALITY_DELETE) || can(PERMISSIONS.NATIONALITY_DELETE) || can(PERMISSIONS.SYSTEM_EDIT);
+  const canReorder = canAdd || canEdit || canDelete;
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [showModal, setShowModal] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [editing, setEditing] = useState(null);
+  const [editName, setEditName] = useState("");
+  const [deleting, setDeleting] = useState(null);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [dragIndex, setDragIndex] = useState(null);
+  const [overIndex, setOverIndex] = useState(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const list = await fetchNationalities();
+      setItems(list);
+    } catch (err) {
+      console.error("fetchNationalities error:", err);
+      setError("حدث خطأ أثناء تحميل الجنسيات. يرجى التحقق من اتصال الشبكة.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const persistOrder = useCallback(async (orderedItems) => {
+    setSavingOrder(true);
+    try {
+      await reorderNationalities(orderedItems.map((n) => n.id));
+    } finally {
+      setSavingOrder(false);
+    }
+  }, []);
+
+  const handleDragStart = (index) => {
+    if (!canReorder) return;
+    setDragIndex(index);
+    setOverIndex(index);
+  };
+
+  const handleDragOver = (e, index) => {
+    if (!canReorder || dragIndex == null) return;
+    e.preventDefault();
+    if (overIndex !== index) setOverIndex(index);
+  };
+
+  const handleDrop = async (index) => {
+    if (!canReorder || dragIndex == null || dragIndex === index) {
+      setDragIndex(null);
+      setOverIndex(null);
+      return;
+    }
+    const next = [...items];
+    const [moved] = next.splice(dragIndex, 1);
+    next.splice(index, 0, moved);
+    setItems(next);
+    setDragIndex(null);
+    setOverIndex(null);
+    await persistOrder(next);
+  };
+
+  const handleDragEnd = () => {
+    setDragIndex(null);
+    setOverIndex(null);
+  };
+
+  const handleAdd = async () => {
+    if (!newName.trim()) return;
+    setActionLoading(true);
+    try {
+      await createNationality(newName.trim());
+      setNewName("");
+      setShowModal(false);
+      await load();
+    } catch (err) {
+      console.error("createNationality error:", err);
+      alert(err.message || "حدث خطأ أثناء إضافة الجنسية");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleEdit = async () => {
+    if (!editing || !editName.trim()) return;
+    setActionLoading(true);
+    try {
+      await updateNationality(editing.id, editName.trim());
+      setEditing(null);
+      setEditName("");
+      await load();
+    } catch (err) {
+      console.error("updateNationality error:", err);
+      alert(err.message || "حدث خطأ أثناء تعديل الجنسية");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleting) return;
+    setActionLoading(true);
+    try {
+      await deleteNationality(deleting.id);
+      setDeleting(null);
+      await load();
+    } catch (err) {
+      console.error("deleteNationality error:", err);
+      alert(err.message || "حدث خطأ أثناء حذف الجنسية");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        {canAdd && (
+          <button
+            type="button"
+            onClick={() => setShowModal(true)}
+            className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium px-3 py-2 rounded-xl transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
+            </svg>
+            إضافة
+          </button>
+        )}
+        <div className="flex items-center gap-2">
+          {savingOrder && (
+            <span className="text-[11px] text-gray-400">جارٍ حفظ الترتيب...</span>
+          )}
+          <h3 className="text-sm font-semibold text-gray-700">الجنسيات</h3>
+        </div>
+      </div>
+
+      {canReorder && items.length > 1 && !loading && !error && (
+        <p className="text-[11px] text-gray-400 text-right -mt-1 mb-2">
+          اسحبي الصفوف لإعادة الترتيب — نفس الترتيب يظهر في القوائم المنسدلة
+        </p>
+      )}
+
+      {loading ? (
+        <div className="flex justify-center items-center py-20">
+          <div className="w-10 h-10 border-4 border-[#c9a84c] border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : error ? (
+        <div className="text-center py-10 space-y-3 bg-[#faf7f0] rounded-xl border border-gray-100">
+          <p className="text-sm text-red-500">{error}</p>
+          <button
+            type="button"
+            onClick={load}
+            className="px-4 py-2 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-xs font-medium rounded-xl transition-colors"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="text-center py-10 bg-[#faf7f0] rounded-xl border border-gray-100">
+          <p className="text-sm text-gray-400">لا توجد جنسيات مضافة حالياً.</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {items.map((item, index) => {
+            const isDragging = dragIndex === index;
+            const isOver = overIndex === index && dragIndex != null && dragIndex !== index;
+            return (
+              <div
+                key={item.id}
+                draggable={canReorder}
+                onDragStart={() => handleDragStart(index)}
+                onDragOver={(e) => handleDragOver(e, index)}
+                onDrop={() => handleDrop(index)}
+                onDragEnd={handleDragEnd}
+                className={`flex items-center justify-between bg-[#faf7f0] border rounded-xl px-4 py-3 transition-all ${
+                  isDragging
+                    ? "opacity-50 border-[#c9a84c] shadow-sm"
+                    : isOver
+                      ? "border-[#c9a84c] bg-amber-50"
+                      : "border-gray-100"
+                } ${canReorder ? "cursor-grab active:cursor-grabbing" : ""}`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {canReorder && (
+                    <span
+                      className="shrink-0 text-gray-300 select-none"
+                      title="اسحبي للترتيب"
+                      aria-hidden
+                    >
+                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M8 6a1.5 1.5 0 110-3 1.5 1.5 0 010 3zm0 7.5a1.5 1.5 0 110-3 1.5 1.5 0 010 3zM8 21a1.5 1.5 0 110-3 1.5 1.5 0 010 3zm8-15a1.5 1.5 0 110-3 1.5 1.5 0 010 3zm0 7.5a1.5 1.5 0 110-3 1.5 1.5 0 010 3zM16 21a1.5 1.5 0 110-3 1.5 1.5 0 010 3z" />
+                      </svg>
+                    </span>
+                  )}
+                  <span className="text-sm text-gray-700 font-medium truncate">{item.name}</span>
+                </div>
+                <div
+                  className="flex items-center gap-2 shrink-0"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  draggable={false}
+                >
+                  {canDelete && <DeleteBtn onClick={() => setDeleting(item)} />}
+                  {canEdit && (
+                    <EditBtn
+                      onClick={() => {
+                        setEditing(item);
+                        setEditName(item.name);
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {showModal && (
+        <Modal title="إضافة جنسية جديدة" onClose={() => { setShowModal(false); setNewName(""); }}>
+          <div className="space-y-1">
+            <label className="text-xs text-gray-500 text-right block">اسم الجنسية</label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="مثال: سعودي"
+              className="w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 text-right placeholder-gray-300"
+              dir="rtl"
+              disabled={actionLoading}
+              onKeyDown={(e) => e.key === "Enter" && handleAdd()}
+            />
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="button"
+              disabled={actionLoading}
+              onClick={() => { setShowModal(false); setNewName(""); }}
+              className="px-5 py-2 border border-[#c9a84c] text-[#c9a84c] text-sm font-medium rounded-xl hover:bg-amber-50 transition-colors"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              disabled={actionLoading || !newName.trim()}
+              onClick={handleAdd}
+              className="px-5 py-2 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-sm font-medium rounded-xl transition-colors disabled:opacity-50"
+            >
+              {actionLoading ? "جارٍ الإضافة..." : "إضافة"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {editing && (
+        <Modal title="تعديل اسم الجنسية" onClose={() => { setEditing(null); setEditName(""); }}>
+          <div className="space-y-1">
+            <label className="text-xs text-gray-500 text-right block">اسم الجنسية الجديد</label>
+            <input
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="مثال: سعودي"
+              className="w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 text-right placeholder-gray-300"
+              dir="rtl"
+              disabled={actionLoading}
+              onKeyDown={(e) => e.key === "Enter" && handleEdit()}
+            />
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="button"
+              disabled={actionLoading}
+              onClick={() => { setEditing(null); setEditName(""); }}
+              className="px-5 py-2 border border-[#c9a84c] text-[#c9a84c] text-sm font-medium rounded-xl hover:bg-amber-50 transition-colors"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              disabled={actionLoading || !editName.trim()}
+              onClick={handleEdit}
+              className="px-5 py-2 bg-[#c9a84c] hover:bg-[#b8973d] text-white text-sm font-medium rounded-xl transition-colors disabled:opacity-50"
+            >
+              {actionLoading ? "جارٍ التعديل..." : "تعديل"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {deleting && (
+        <Modal title="تأكيد الحذف" onClose={() => setDeleting(null)}>
+          <div className="text-center space-y-4">
+            <div className="w-12 h-12 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+            </div>
+            <p className="text-sm text-gray-500">
+              هل أنت متأكد أنك تريد حذف جنسية <span className="font-bold text-gray-800">{deleting.name}</span>؟
+            </p>
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setDeleting(null)}
+                className="w-full bg-gray-100 text-gray-700 font-medium py-2 rounded-xl text-sm hover:bg-gray-200 transition-colors"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={handleDelete}
+                className="w-full bg-red-500 text-white font-medium py-2 rounded-xl text-sm hover:bg-red-600 transition-colors disabled:opacity-50"
+              >
+                {actionLoading ? "جارٍ الحذف..." : "حذف"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 // ======= Main Page =======
-const TABS = ["التارجت", "انواع المصروفات", "البنوك", "المدن"];
+const TABS = ["التارجت", "انواع المصروفات", "البنوك", "المدن", "الجنسيات"];
 
 export default function SystemManagementPage() {
-  const { can } = usePermissions();
+  const { can, canId } = usePermissions();
   const canSystemRead = can(PERMISSIONS.SYSTEM_READ);
   const canSystemEdit = can(PERMISSIONS.SYSTEM_EDIT);
-  const canCities = canSystemRead || canSystemEdit;
-  const canExpenses = canSystemRead || canSystemEdit;
-  const canBanks = canSystemRead || canSystemEdit;
+  const canCities =
+    canId(API_PERM.CITIES_VIEW)
+    || can(PERMISSIONS.CITY_VIEW)
+    || canId(API_PERM.ADD_CITY)
+    || canId(API_PERM.EDIT_CITY)
+    || canId(API_PERM.REMOVE_CITY)
+    || can(PERMISSIONS.CITY_ADD)
+    || can(PERMISSIONS.CITY_EDIT)
+    || can(PERMISSIONS.CITY_DELETE);
+  const canExpenses =
+    canId(API_PERM.EXPENSE_TYPES_VIEW)
+    || can(PERMISSIONS.EXPENSE_TYPES_READ)
+    || canId(API_PERM.EXPENSE_ADD)
+    || canId(API_PERM.EXPENSE_EDIT)
+    || canId(API_PERM.EXPENSE_DELETE)
+    || can(PERMISSIONS.EXPENSE_TYPE_ADD)
+    || can(PERMISSIONS.EXPENSE_TYPE_EDIT)
+    || can(PERMISSIONS.EXPENSE_TYPE_DELETE);
+  const canBanks =
+    canId(API_PERM.BANKS_VIEW)
+    || can(PERMISSIONS.BANK_VIEW)
+    || canId(API_PERM.BANK_ADD)
+    || canId(API_PERM.BANK_UPDATE)
+    || canId(API_PERM.BANK_DELETE)
+    || can(PERMISSIONS.BANK_ADD)
+    || can(PERMISSIONS.BANK_EDIT)
+    || can(PERMISSIONS.BANK_DELETE);
   const canTargets = canSystemEdit;
+  const canNationalities =
+    canId(API_PERM.NATIONALITIES_VIEW)
+    || can(PERMISSIONS.NATIONALITY_VIEW)
+    || canId(API_PERM.NATIONALITY_ADD)
+    || canId(API_PERM.NATIONALITY_UPDATE)
+    || canId(API_PERM.NATIONALITY_DELETE)
+    || can(PERMISSIONS.NATIONALITY_ADD)
+    || can(PERMISSIONS.NATIONALITY_EDIT)
+    || can(PERMISSIONS.NATIONALITY_DELETE)
+    || canSystemRead
+    || canSystemEdit;
   const [activeTab, setActiveTab] = useState("التارجت");
 
   const visibleTabs = TABS.filter((tab) => {
@@ -1169,8 +1555,14 @@ export default function SystemManagementPage() {
     if (tab === "انواع المصروفات") return canExpenses;
     if (tab === "البنوك") return canBanks;
     if (tab === "التارجت") return canTargets;
+    if (tab === "الجنسيات") return canNationalities;
     return true;
   });
+
+  useEffect(() => {
+    if (visibleTabs.includes(activeTab)) return;
+    if (visibleTabs[0]) setActiveTab(visibleTabs[0]);
+  }, [activeTab, visibleTabs]);
 
   return (
     <div className="w-full min-h-0 space-y-5 pb-8" dir="rtl">
@@ -1215,6 +1607,7 @@ export default function SystemManagementPage() {
         {activeTab === "انواع المصروفات" && <ExpenseTypesTab />}
         {activeTab === "البنوك"            && <BanksTab />}
         {activeTab === "المدن"            && <CitiesTab />}
+        {activeTab === "الجنسيات"         && <NationalitiesTab />}
       </div>
     </div>
   );

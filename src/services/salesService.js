@@ -1,6 +1,16 @@
+import { mapChatUserAliases } from "../lib/tripChatUserId.js";
 import { getIdToken } from "./authService.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 import { ROLES } from "../lib/roles.js";
 import { resolveApiRoleId } from "../lib/roleUtils.js";
+import {
+  rememberSalePassword,
+  forgetSalePassword,
+  extractSalePassword,
+  getRememberedSalePassword,
+} from "../lib/salePasswordStore.js";
+
+export { rememberSalePassword, forgetSalePassword, extractSalePassword, getRememberedSalePassword };
 
 const API_BASE = "/api";
 
@@ -101,7 +111,19 @@ export function buildSalesNameByKey(salesList) {
     if (!sale || typeof sale !== "object") continue;
     const name = String(sale.name ?? sale.full_name ?? sale.fullName ?? "").trim();
     if (!name) continue;
-    for (const key of [sale.id, sale.uid, sale.user_id, sale.sales_id, sale.sale_id]) {
+    if (sale.id != null && sale.id !== "") {
+      mapChatUserAliases(map, sale.id, name);
+    }
+    for (const key of [
+      sale.id,
+      sale.uid,
+      sale.user_id,
+      sale.sales_id,
+      sale.sale_id,
+      sale.firebase_uid,
+      sale.chat_user_id,
+      sale.sender_id,
+    ]) {
       if (key != null && key !== "") map.set(String(key), name);
     }
     const email = String(sale.email ?? "").trim().toLowerCase();
@@ -124,22 +146,134 @@ export function resolveSalesDisplayName(reference, salesByKey) {
   return "";
 }
 
-/** GET /api/sales — كل موظفي المبيعات / خدمة العملاء */
-export async function fetchSalesList() {
-  const res = await fetch(`${API_BASE}/sales`, { headers: await salesHeaders() });
-  const data = await parseResponse(res);
-  return Array.isArray(data) ? data : data?.data ?? data?.sales ?? [];
+/** استخراج account_id من سجل موظف المبيعات */
+export function extractSaleAccountId(sale) {
+  if (!sale || typeof sale !== "object") return null;
+  const raw =
+    sale.account_id
+    ?? sale.accounts_id
+    ?? sale.platform_account_id
+    ?? sale.accountId
+    ?? sale.account?.id
+    ?? sale.platform_account?.id
+    ?? null;
+  if (raw == null || raw === "") return null;
+  return String(raw);
 }
 
-/** GET /api/sales/{id} — ملف موظف مبيعات */
+function normalizeSaleRecord(sale) {
+  if (!sale || typeof sale !== "object") return null;
+  const password = extractSalePassword(sale);
+  if (password && sale?.id) rememberSalePassword(sale.id, password);
+  const accountId = extractSaleAccountId(sale);
+  return {
+    ...sale,
+    password,
+    ...(accountId ? { account_id: accountId } : {}),
+  };
+}
+
+/** يكمّل account_id من ربط account-sales لو مش موجود في سجل الـ sale */
+export async function enrichSaleWithAccountId(sale) {
+  const normalized = normalizeSaleRecord(sale);
+  if (!normalized?.id) return normalized;
+  if (extractSaleAccountId(normalized)) return normalized;
+
+  try {
+    const { fetchAccountSales } = await import("./platformAccountsService.js");
+    const links = await fetchAccountSales(null, { skipTracking: true });
+    const sid = String(normalized.id).trim();
+    const hit = (Array.isArray(links) ? links : []).find(
+      (row) => String(row?.sale_id ?? "").trim() === sid && row?.account_id != null && row?.account_id !== "",
+    );
+    if (!hit) return normalized;
+    return {
+      ...normalized,
+      account_id: String(hit.account_id),
+    };
+  } catch {
+    return normalized;
+  }
+}
+
+/** GET /api/sales — كل موظفي المبيعات / خدمة العملاء */
+export async function fetchSalesList({ withAccounts = true } = {}) {
+  const res = await fetch(`${API_BASE}/sales`, { headers: await salesHeaders() });
+  const data = await parseResponse(res);
+  const list = Array.isArray(data) ? data : data?.data ?? data?.sales ?? [];
+  const normalized = (Array.isArray(list) ? list : []).map((sale) => normalizeSaleRecord(sale));
+
+  if (!withAccounts) return normalized;
+
+  try {
+    const { fetchAccountSales } = await import("./platformAccountsService.js");
+    const links = await fetchAccountSales(null, { skipTracking: true });
+    const accountBySaleId = new Map();
+    for (const row of Array.isArray(links) ? links : []) {
+      const sid = String(row?.sale_id ?? "").trim();
+      const aid = row?.account_id;
+      if (!sid || aid == null || aid === "") continue;
+      if (!accountBySaleId.has(sid)) accountBySaleId.set(sid, String(aid));
+    }
+
+    return normalized.map((sale) => {
+      const sid = String(sale?.id ?? "").trim();
+      const fromSale = extractSaleAccountId(sale);
+      const fromLink = accountBySaleId.get(sid);
+      const accountId = fromSale || fromLink || null;
+      if (!accountId) return sale;
+      return { ...sale, account_id: accountId };
+    });
+  } catch {
+    return normalized;
+  }
+}
+
+/** GET /api/sales/{id} — مع fallback لو الـ API مفيش show */
 export async function fetchSalesById(id) {
   const salesId = String(id ?? "").trim();
   if (!salesId) throw new Error("معرّف الموظف غير صالح");
-  const res = await fetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
-    headers: await salesHeaders(),
-  });
-  const data = await parseResponse(res);
-  return data?.sale ?? data?.data ?? data;
+
+  try {
+    const res = await fetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
+      headers: await salesHeaders(),
+    });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { message: text };
+    }
+
+    const msg = String(data?.message ?? text ?? "");
+    const showBroken =
+      !res.ok
+      || /undefined method.*show|Call to undefined method/i.test(msg);
+
+    if (!showBroken) {
+      // أحياناً الـ API يرجع السجل مباشرة بدون غلاف
+      const sale =
+        data?.sale
+        ?? (data?.data && !Array.isArray(data.data) ? data.data : null)
+        ?? (data?.id ? data : null);
+      if (sale?.id) {
+        return enrichSaleWithAccountId(normalizeSaleRecord(sale));
+      }
+    }
+  } catch {
+    /* fallback below */
+  }
+
+  // fallback: من قائمة /api/sales
+  const list = await fetchSalesList();
+  const found = (Array.isArray(list) ? list : []).find(
+    (s) => String(s.id ?? "").trim() === salesId,
+  );
+  if (!found) {
+    throw new Error("تعذّر تحميل بيانات الموظف");
+  }
+  return enrichSaleWithAccountId(found);
 }
 
 /** تحويل سجل /api/sales لشكل مستخدم في الواجهة */
@@ -149,14 +283,18 @@ export function salesRecordToUser(sale) {
     sale.role_id != null && sale.role_id !== ""
       ? String(sale.role_id)
       : "";
+  const accountId = extractSaleAccountId(sale);
   return {
     uid: id,
     id,
     fullName: sale.name ?? "",
     email: sale.email ?? "",
     phone: sale.phone ?? "",
+    password: extractSalePassword(sale),
     role,
     status: sale.status ?? "active",
+    accountId,
+    account_id: accountId,
     department: "",
     permissions: [],
     createdAt: sale.created_at ?? null,
@@ -210,22 +348,30 @@ export async function createSalesRecord({ id, name, phone = "", email, password,
   };
   if (password) body.password = String(password);
 
-  const res = await fetch(`${API_BASE}/sales`, {
+  const res = await trackedFetch(`${API_BASE}/sales`, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  return parseResponse(res);
+  const data = await parseResponse(res);
+  if (password) rememberSalePassword(salesId, password);
+  return data;
 }
 
 /** DELETE /api/sales/{id} */
 export async function deleteSalesRecord(id) {
-  const res = await fetch(`${API_BASE}/sales/${encodeURIComponent(id)}`, {
+  const salesId = String(id ?? "").trim();
+  const res = await trackedFetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
     method: "DELETE",
     headers: await salesHeaders(),
   });
-  if (res.status === 204 || res.status === 200) return true;
-  return parseResponse(res);
+  if (res.status === 204 || res.status === 200) {
+    forgetSalePassword(salesId);
+    return true;
+  }
+  const data = await parseResponse(res);
+  forgetSalePassword(salesId);
+  return data;
 }
 
 /** PUT /api/sales/{id} */
@@ -243,12 +389,14 @@ export async function updateSalesRecord(id, { name, phone, email, role_id, passw
     body.role_id = parsedRoleId;
   }
 
-  const res = await fetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
+  const res = await trackedFetch(`${API_BASE}/sales/${encodeURIComponent(salesId)}`, {
     method: "PUT",
     headers: await salesHeaders(true),
     body: JSON.stringify(body),
   });
-  return parseResponse(res);
+  const data = await parseResponse(res);
+  if (password) rememberSalePassword(salesId, password);
+  return data;
 }
 
 /** إنشاء أو تحديث سجل المبيعات حسب uid */

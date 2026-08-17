@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { Send, Paperclip, MapPin, Mic, Square, Link2, UserPlus, Pencil, Copy, Check } from "lucide-react";
+import { Send, Paperclip, MapPin, Mic, Square, Link2, UserPlus, Pencil, ChevronRight } from "lucide-react";
 import { useToast } from "../lib/toast";
 import { useAuth } from "../hooks/useAuth";
 import AppModal, { ModalField, modalInputClass } from "./ui/AppModal";
+import MapPickerModal from "./ui/MapPickerModal";
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
+import ChatMessageTicks from "./ui/ChatMessageTicks.jsx";
 import AssignTripModal from "./AssignTripModal";
 import EditOfferedTripModal from "./EditOfferedTripModal";
 import {
@@ -20,6 +22,8 @@ import {
   humanThreadLabel,
   tripMessageMatchesThread,
   enrichConversationThreads,
+  tripChatPaymentAmount,
+  tripChatPaymentLink,
 } from "../services/tripChatService.js";
 import { fetchTripDetailsById } from "../services/tripService.js";
 import {
@@ -28,14 +32,13 @@ import {
   fetchAllDrivers,
   getDriverChatUserId,
 } from "../services/driverSaleChatService.js";
-import { createTripPaymentLink } from "../services/paymentLinkService.js";
 import {
   computeTripUnreadByDriver,
   markTripThreadRead,
   subscribeTripChatUnread,
 } from "../lib/tripChatUnread.js";
-import { pickRecorderMimeType, audioExtensionForMime } from "../lib/chatAudioUpload.js";
-import { appendUniqueMessage } from "../lib/chatRealtime.js";
+import { pickRecorderMimeType, audioExtensionForMime, prepareAudioFileForUpload } from "../lib/chatAudioUpload.js";
+import { appendUniqueMessage, applyReadReceiptToMessages } from "../lib/chatRealtime.js";
 import { useTripChatRealtime } from "../hooks/useChatRealtime.js";
 import {
   collectStaffChatIds,
@@ -43,7 +46,9 @@ import {
   isStaffChatId,
 } from "../lib/chatIdentity.js";
 import { getCurrentSale } from "../services/authService.js";
+import { fetchSalesList, buildSalesNameByKey } from "../services/salesService.js";
 import { logTripChat, normalizeTripId } from "../lib/tripChatDebug.js";
+import { locationChatMessage } from "../lib/tripMapLocation.js";
 
 function personName(person) {
   if (!person) return null;
@@ -104,6 +109,7 @@ export default function TripChatModal({
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendingLocation, setSendingLocation] = useState(false);
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [recording, setRecording] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
@@ -113,10 +119,10 @@ export default function TripChatModal({
   const [newDriverSearch, setNewDriverSearch] = useState("");
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
-  const [paymentLink, setPaymentLink] = useState("");
+  const [paymentNote, setPaymentNote] = useState("");
   const [paymentLoading, setPaymentLoading] = useState(false);
-  const [linkCopied, setLinkCopied] = useState(false);
   const [localTrip, setLocalTrip] = useState(trip);
+  const [salesNameByKey, setSalesNameByKey] = useState(() => new Map());
   const fileInputRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordChunksRef = useRef([]);
@@ -157,10 +163,11 @@ export default function TripChatModal({
     if (!normalizedTripId) return;
     setLoading(true);
     try {
-      const [msgs, driverList, tripDetails] = await Promise.all([
+      const [msgs, driverList, tripDetails, salesList] = await Promise.all([
         fetchTripChatMessages(normalizedTripId),
         fetchAllDrivers(),
         fetchTripDetailsById(normalizedTripId).catch(() => null),
+        fetchSalesList().catch(() => []),
       ]);
 
       const tripRecord = tripDetails?.trip ?? tripDetails ?? trip;
@@ -168,6 +175,7 @@ export default function TripChatModal({
 
       setMessages(msgs);
       setDrivers(driverList);
+      setSalesNameByKey(buildSalesNameByKey(salesList));
 
       const tripDriver = tripRecord?.driver ?? trip?.driver ?? null;
       const tripDriverId = tripRecord?.driver_id ?? trip?.driver_id ?? tripDriver?.id;
@@ -183,6 +191,7 @@ export default function TripChatModal({
         drivers: driverList,
         messages: msgs,
         staffIds,
+        salesByKey: buildSalesNameByKey(salesList),
       });
 
       const nextSelected = (() => {
@@ -190,7 +199,10 @@ export default function TripChatModal({
         return fallbackKey ? String(fallbackKey) : "";
       })();
 
-      setSelectedDriverId(nextSelected);
+      const compactChat =
+        typeof window !== "undefined"
+        && window.matchMedia("(max-width: 1023px)").matches;
+      setSelectedDriverId(compactChat ? "" : nextSelected);
 
       logTripChat("modal.loaded", {
         listTripId: normalizedTripId,
@@ -217,8 +229,7 @@ export default function TripChatModal({
     setNewDriverOpen(false);
     setNewDriverSearch("");
     setPaymentOpen(false);
-    setPaymentLink("");
-    setLinkCopied(false);
+    setPaymentNote("");
     stickToBottomRef.current = true;
     loadChatData();
   }, [active, loadChatData]);
@@ -234,15 +245,6 @@ export default function TripChatModal({
     setRecordSecs(0);
     return undefined;
   }, [active]);
-
-  useTripChatRealtime(
-    tripId,
-    useCallback((msg) => {
-      setMessages((prev) => appendUniqueMessage(prev, msg));
-      onActivity?.();
-    }, [onActivity]),
-    active && Boolean(tripId),
-  );
 
   const scrollMessagesToBottom = useCallback((force = false) => {
     const el = messagesScrollRef.current;
@@ -288,8 +290,9 @@ export default function TripChatModal({
       drivers,
       messages,
       staffIds,
+      salesByKey: salesNameByKey,
     });
-  }, [messages, drivers, myId, chatSenderId, staffIds, localTrip, trip, tripId]);
+  }, [messages, drivers, myId, chatSenderId, staffIds, localTrip, trip, tripId, salesNameByKey]);
 
   const conversationThreadsWithDraft = useMemo(() => {
     const base = [...conversationThreads];
@@ -375,6 +378,23 @@ export default function TripChatModal({
   const selectedThread = useMemo(
     () => conversationThreadsWithDraft.find((t) => String(t.key) === String(selectedDriverId)) || null,
     [conversationThreadsWithDraft, selectedDriverId],
+  );
+
+  useTripChatRealtime(
+    tripId,
+    useCallback((msg) => {
+      setMessages((prev) => appendUniqueMessage(prev, msg));
+      onActivity?.();
+    }, [onActivity]),
+    active && Boolean(tripId),
+    {
+      messages,
+      participantA: chatSenderId || myId,
+      participantB: selectedThread?.partnerChatId || selectedThread?.partnerId || "",
+      onRead: (receipt) => {
+        setMessages((prev) => applyReadReceiptToMessages(prev, receipt));
+      },
+    },
   );
 
   const selectedDriver = selectedThread?.driver || resolveDriver(selectedDriverId);
@@ -531,23 +551,29 @@ export default function TripChatModal({
           toast.error("التسجيل فارغ — جرّبي مرة أخرى");
           return;
         }
+        const blob = new Blob(chunks, { type: blobType || "audio/webm" });
+        if (blob.size < 200) {
+          toast.error("التسجيل قصير جداً — جرّبي مرة أخرى");
+          return;
+        }
         const ext = audioExtensionForMime(blobType);
-        const file = new File(chunks, `voice-${Date.now()}.${ext}`, {
-          type: blobType || "audio/webm",
+        const rawFile = new File([blob], `voice-${Date.now()}.${ext}`, {
+          type: blob.type || blobType || "audio/webm",
         });
         // إرسال فوري زي واتساب
         (async () => {
           if (!selectedDriverId || !myId) {
-            setAttachments((prev) => [...prev, file]);
+            setAttachments((prev) => [...prev, rawFile]);
             return;
           }
           setSending(true);
           stickToBottomRef.current = true;
           try {
+            const file = await prepareAudioFileForUpload(rawFile);
             await deliverMessage({ text: "", files: [file] });
             requestAnimationFrame(() => scrollMessagesToBottom(true));
           } catch (err) {
-            setAttachments((prev) => [...prev, file]);
+            setAttachments((prev) => [...prev, rawFile]);
             toast.error(err.message || "فشل إرسال التسجيل");
           } finally {
             setSending(false);
@@ -635,31 +661,26 @@ export default function TripChatModal({
       if (!myId) toast.error("يجب تسجيل الدخول لإرسال رسالة");
       return;
     }
-    if (!navigator.geolocation) {
-      toast.error("خدمة الموقع غير مدعومة في المتصفح");
+    setLocationPickerOpen(true);
+  };
+
+  const handleConfirmChatLocation = async (coords) => {
+    setLocationPickerOpen(false);
+    const text = locationChatMessage(coords);
+    if (!text) {
+      toast.error("موقع غير صالح");
       return;
     }
     setSendingLocation(true);
     stickToBottomRef.current = true;
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const { latitude, longitude } = pos.coords;
-          const url = `https://www.google.com/maps?q=${latitude},${longitude}`;
-          await deliverMessage({ text: `📍 الموقع: ${url}` });
-          requestAnimationFrame(() => scrollMessagesToBottom(true));
-        } catch (err) {
-          toast.error(err.message || "فشل إرسال الموقع");
-        } finally {
-          setSendingLocation(false);
-        }
-      },
-      (err) => {
-        setSendingLocation(false);
-        toast.error(err.code === err.PERMISSION_DENIED ? "تم رفض إذن الوصول للموقع" : "تعذر تحديد الموقع");
-      },
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    try {
+      await deliverMessage({ text });
+      requestAnimationFrame(() => scrollMessagesToBottom(true));
+    } catch (err) {
+      toast.error(err.message || "فشل إرسال الموقع");
+    } finally {
+      setSendingLocation(false);
+    }
   };
 
   const openPaymentModal = () => {
@@ -672,53 +693,49 @@ export default function TripChatModal({
       trip?.price ??
       "";
     setPaymentAmount(remaining !== "" && remaining != null ? String(remaining) : "");
-    setPaymentLink("");
-    setLinkCopied(false);
+    setPaymentNote(tripLabel?.trim() || "الرحلة");
     setPaymentOpen(true);
   };
 
-  const handleCreatePaymentLink = async () => {
-    setPaymentLoading(true);
-    setLinkCopied(false);
-    try {
-      const { link } = await createTripPaymentLink(tripId, {
-        amount: paymentAmount,
-        driverId: selectedDriverId || undefined,
-      });
-      setPaymentLink(link);
-      toast.success("تم إنشاء رابط الدفع");
-    } catch (err) {
-      toast.error(err.message || "فشل إنشاء رابط الدفع");
-    } finally {
-      setPaymentLoading(false);
-    }
-  };
-
-  const handleCopyLink = async () => {
-    if (!paymentLink) return;
-    try {
-      await navigator.clipboard.writeText(paymentLink);
-      setLinkCopied(true);
-      toast.success("تم نسخ الرابط");
-    } catch {
-      toast.error("تعذر نسخ الرابط");
-    }
-  };
-
-  const handleSendLinkInChat = async () => {
-    if (!paymentLink || !selectedDriverId || !myId) {
-      if (!selectedDriverId) toast.error("اختاري سائقًا لإرسال الرابط");
+  const handleSendPaymentInChat = async () => {
+    if (!selectedDriverId) {
+      toast.error("اختاري محادثة سائق لإرسال طلب الدفع");
       return;
     }
-    setSending(true);
+    if (paymentAmount === "" || paymentAmount == null) {
+      toast.error("أدخل مبلغ الدفع");
+      return;
+    }
+    setPaymentLoading(true);
     try {
-      await deliverMessage({ text: `رابط الدفع: ${paymentLink}` });
-      toast.success("تم إرسال الرابط في الشات");
+      const driver = selectedThread?.driver || driverMap.get(String(selectedDriverId));
+      const chatReceiverId = selectedThread?.partnerId
+        || getDriverChatUserId(driver)
+        || selectedDriverId;
+
+      const res = await sendTripChatMessage({
+        tripId,
+        senderId: chatSenderId || myId,
+        receiverId: chatReceiverId,
+        uploadReceiverId: chatReceiverId,
+        message: paymentNote?.trim() || "الرحلة",
+        type: "payment",
+        amount: paymentAmount,
+      });
+      const newMsg = res?.data;
+
+      if (newMsg) {
+        setMessages((prev) => appendUniqueMessage(prev, newMsg));
+      } else {
+        const msgs = await fetchTripChatMessages(tripId);
+        setMessages(msgs);
+      }
+      toast.success("تم إرسال طلب الدفع في الشات");
       setPaymentOpen(false);
     } catch (err) {
-      toast.error(err.message || "فشل إرسال الرابط");
+      toast.error(err.message || "فشل إرسال طلب الدفع");
     } finally {
-      setSending(false);
+      setPaymentLoading(false);
     }
   };
 
@@ -727,25 +744,34 @@ export default function TripChatModal({
   if (!active && !embedded) return null;
   if (embedded && !tripId) return null;
 
+  const showMobileChat = Boolean(selectedDriverId);
+  const showMobileList = !showMobileChat;
+
   const chatPanel = (
-        <div className={`flex flex-col overflow-hidden rounded-2xl border border-gray-200 ${embedded ? "h-full" : "h-[min(70vh,620px)] -mx-1"}`} dir="rtl">
+        <div
+          className={
+            `flex flex-col overflow-hidden rounded-2xl border border-gray-200 min-h-0 min-w-0 `
+            + (embedded ? "h-full" : "h-[min(70vh,620px)] max-lg:h-full max-lg:flex-1 -mx-1 max-lg:mx-0 max-lg:border-0 max-lg:rounded-none")
+          }
+          dir="rtl"
+        >
           {/* أزرار الإجراءات */}
-          <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2.5 bg-white border-b border-gray-200">
+          <div className="shrink-0 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2 px-2 sm:px-3 py-2 bg-white border-b border-gray-200">
             <button
               type="button"
               onClick={openPaymentModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#c9a84c] text-white text-xs font-bold hover:bg-[#b8973f] transition-colors"
+              className="inline-flex items-center justify-center gap-1 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#c9a84c] text-white text-[11px] sm:text-xs font-bold hover:bg-[#b8973f] transition-colors col-span-2 sm:col-span-1"
             >
-              <Link2 className="w-3.5 h-3.5" />
-              إنشاء رابط دفع
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">طلب دفع في الشات</span>
             </button>
             <button
               type="button"
               onClick={() => setAssignOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4a4746] text-white text-xs font-bold hover:bg-black transition-colors"
+              className="inline-flex items-center justify-center gap-1 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#4a4746] text-white text-[11px] sm:text-xs font-bold hover:bg-black transition-colors"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              إسناد الرحلة
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">إسناد الرحلة</span>
             </button>
             <button
               type="button"
@@ -756,15 +782,20 @@ export default function TripChatModal({
                 }
                 setEditOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-bold hover:bg-gray-50 transition-colors"
+              className="inline-flex items-center justify-center gap-1 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 text-[11px] sm:text-xs font-bold hover:bg-gray-50 transition-colors"
             >
-              <Pencil className="w-3.5 h-3.5" />
-              تعديل الرحلة
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">تعديل الرحلة</span>
             </button>
           </div>
 
-          <div className="flex flex-1 min-h-0 overflow-hidden">
-            <aside className="w-[210px] sm:w-[240px] shrink-0 border-l border-gray-200 bg-[#f0f2f5] flex flex-col">
+          <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+            <aside
+              className={
+                "w-full lg:w-[240px] shrink-0 border-l border-gray-200 bg-[#f0f2f5] flex flex-col min-h-0 min-w-0 "
+                + (showMobileList ? "flex" : "hidden lg:flex")
+              }
+            >
               <div className="px-3 py-2.5 border-b border-gray-200 bg-white">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-bold text-gray-700">محادثات الرحلة</p>
@@ -915,9 +946,22 @@ export default function TripChatModal({
             </aside>
 
             {/* منطقة الشات */}
-            <div className="flex-1 flex flex-col min-w-0">
-              <div className="shrink-0 flex items-center gap-3 px-4 py-3 bg-[#075e54] text-white">
-                <div className="w-10 h-10 rounded-full bg-[#128c7e] flex items-center justify-center text-sm font-bold shrink-0">
+            <div
+              className={
+                "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden "
+                + (showMobileChat ? "flex" : "hidden lg:flex")
+              }
+            >
+              <div className="shrink-0 flex items-center gap-2 sm:gap-3 px-2 sm:px-4 py-2.5 sm:py-3 bg-[#075e54] text-white">
+                <button
+                  type="button"
+                  className="lg:hidden shrink-0 w-9 h-9 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 transition-colors"
+                  aria-label="رجوع لقائمة المحادثات"
+                  onClick={() => setSelectedDriverId("")}
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#128c7e] flex items-center justify-center text-sm font-bold shrink-0">
                   {(selectedDriverLabel || "؟")[0]}
                 </div>
                 <div className="flex-1 min-w-0">
@@ -933,7 +977,7 @@ export default function TripChatModal({
               <div
                 ref={messagesScrollRef}
                 onScroll={handleMessagesScroll}
-                className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5"
+                className="flex-1 overflow-y-auto overflow-x-hidden px-2 sm:px-3 py-3 sm:py-4 space-y-1.5 min-w-0"
                 style={{
                   backgroundColor: "#e5ddd5",
                   backgroundImage: "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23c8c3bc' fill-opacity='0.18'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")",
@@ -962,6 +1006,9 @@ export default function TripChatModal({
                     const images = tripMessageImages(m);
                     const audios = tripMessageAudios(m);
                     const displayText = tripChatDisplayText(m.message);
+                    const isPaymentMsg = String(m.type ?? "").toLowerCase() === "payment";
+                    const paymentAmt = isPaymentMsg ? tripChatPaymentAmount(m) : null;
+                    const paymentUrl = isPaymentMsg ? tripChatPaymentLink(m) : "";
                     const location = parseLocationMessage(m.message);
                     const read = isMessageRead(m);
 
@@ -976,13 +1023,43 @@ export default function TripChatModal({
                         )}
                         <div className={`flex mb-1 ${isOutgoing ? "justify-end" : "justify-start"}`}>
                           <div
-                            className={`relative max-w-[78%] px-3 pt-2 pb-1 shadow-sm text-sm leading-relaxed ${
+                            className={`relative max-w-[min(88vw,78%)] sm:max-w-[78%] px-3 pt-2 pb-1 shadow-sm text-sm leading-relaxed break-words ${
+                              audios.length > 0 ? "min-w-[min(280px,92vw)]" : ""
+                            } ${
                               isOutgoing
                                 ? "bg-[#d9fdd3] text-gray-900 rounded-2xl rounded-tl-sm"
                                 : "bg-white text-gray-900 rounded-2xl rounded-tr-sm"
                             }`}
                           >
-                            {location ? (
+                            {isPaymentMsg ? (
+                              <div className="text-right">
+                                <p className="text-[11px] font-bold text-[#075e54] mb-1">💳 بوابة دفع</p>
+                                {displayText && !paymentUrl && (
+                                  <p className="whitespace-pre-wrap break-words text-gray-800">{displayText}</p>
+                                )}
+                                {displayText && paymentUrl && (
+                                  <p className="whitespace-pre-wrap break-words text-gray-800">
+                                    {displayText.split(paymentUrl)[0]?.trim()}
+                                  </p>
+                                )}
+                                {paymentAmt != null && (
+                                  <p className="mt-1.5 text-base font-bold text-gray-900 tabular-nums">
+                                    {paymentAmt.toLocaleString("ar-EG")} ر.س
+                                  </p>
+                                )}
+                                {paymentUrl && (
+                                  <a
+                                    href={paymentUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="mt-2 inline-flex items-center justify-center gap-1.5 w-full py-2 rounded-lg bg-[#075e54] text-white text-xs font-bold hover:bg-[#128c7e]"
+                                  >
+                                    <Link2 className="w-3.5 h-3.5" />
+                                    ادفع الآن
+                                  </a>
+                                )}
+                              </div>
+                            ) : location ? (
                               <a
                                 href={location.url}
                                 target="_blank"
@@ -990,7 +1067,7 @@ export default function TripChatModal({
                                 className="flex items-center gap-1.5 font-semibold text-[#075e54]"
                               >
                                 <MapPin className="w-4 h-4 shrink-0" />
-                                عرض الموقع على الخريطة
+                                التوجه لموقع اللقاء
                               </a>
                             ) : (
                               displayText && <p className="whitespace-pre-wrap break-words text-right">{displayText}</p>
@@ -1016,21 +1093,35 @@ export default function TripChatModal({
                                 {audios.map((url, idx) => (
                                   <div
                                     key={idx}
-                                    className="flex items-center gap-2 rounded-xl bg-black/5 px-2.5 py-2 min-w-[200px]"
+                                    className="flex flex-col gap-1.5 rounded-xl bg-black/5 px-2 py-2 w-full"
                                   >
-                                    <span className="shrink-0 w-8 h-8 rounded-full bg-[#075e54] text-white flex items-center justify-center">
-                                      <Mic className="w-4 h-4" />
-                                    </span>
-                                    <audio controls preload="metadata" className="flex-1 h-9 min-w-0">
-                                      <source src={url} />
-                                    </audio>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="shrink-0 w-8 h-8 rounded-full bg-[#075e54] text-white flex items-center justify-center">
+                                        <Mic className="w-4 h-4" />
+                                      </span>
+                                      <audio
+                                        controls
+                                        preload="metadata"
+                                        playsInline
+                                        src={url}
+                                        className="block flex-1 h-10 w-full min-w-[11rem] max-w-full"
+                                      />
+                                    </div>
+                                    <a
+                                      href={url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[10px] text-[#075e54] font-semibold text-right hover:underline"
+                                    >
+                                      فتح التسجيل في تبويب جديد
+                                    </a>
                                   </div>
                                 ))}
                               </div>
                             )}
                             {!displayText && !location && images.length === 0 && audios.length === 0 && (
                               /تسجيل صوت/i.test(String(m.message ?? "")) ? (
-                                <div className="flex items-center gap-2 rounded-xl bg-black/5 px-2.5 py-2 min-w-[180px]">
+                                <div className="flex items-center gap-2 rounded-xl bg-black/5 px-2 py-2 w-full max-w-full min-w-0">
                                   <span className="shrink-0 w-8 h-8 rounded-full bg-gray-400 text-white flex items-center justify-center">
                                     <Mic className="w-4 h-4" />
                                   </span>
@@ -1041,19 +1132,10 @@ export default function TripChatModal({
                               ) : null
                             )}
                             <div className={`flex items-center gap-1 mt-0.5 ${isOutgoing ? "justify-start" : "justify-end"}`}>
-                              <span className="text-[10px] text-gray-400">{formatTime(m.created_at)}</span>
-                              {isOutgoing && (
-                                read ? (
-                                  <svg className="w-3.5 h-3.5 text-[#53bdeb]" viewBox="0 0 16 15" fill="currentColor" title="تمت القراءة">
-                                    <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
-                                    <path d="M0.5 3.316l-.478-.372a.365.365 0 0 0-.51.063L4.156 9.88a.32.32 0 0 1-.484.033L1.01 6.7a.366.366 0 0 0-.515.006l-.423.433a.364.364 0 0 0 .006.514l3.258 3.185a.32.32 0 0 0 .484-.033l6.272-8.048a.365.365 0 0 0-.063-.51z" />
-                                  </svg>
-                                ) : (
-                                  <svg className="w-3.5 h-3.5 text-gray-400" viewBox="0 0 16 15" fill="currentColor" title="تم الإرسال">
-                                    <path d="M15.01 3.316l-.478-.372a.365.365 0 0 0-.51.063L8.666 9.88a.32.32 0 0 1-.484.033l-.358-.325a.32.32 0 0 0-.484.032l-.378.483a.418.418 0 0 0 .036.541l1.32 1.266a.32.32 0 0 0 .484-.034l6.272-8.048a.366.366 0 0 0-.063-.51z" />
-                                  </svg>
-                                )
-                              )}
+                              <span className={`text-[10px] leading-none ${isOutgoing ? "text-gray-500/80" : "text-gray-400"}`}>
+                                {formatTime(m.created_at)}
+                              </span>
+                              {isOutgoing && <ChatMessageTicks read={read} />}
                             </div>
                           </div>
                         </div>
@@ -1064,7 +1146,7 @@ export default function TripChatModal({
                 <div ref={bottomRef} />
               </div>
 
-              <div className="shrink-0 bg-[#f0f2f5] border-t border-gray-200 px-3 py-2.5">
+              <div className="shrink-0 bg-[#f0f2f5] border-t border-gray-200 px-2 sm:px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
                 {attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2 mb-2">
                     {attachments.map((file, idx) => (
@@ -1108,7 +1190,7 @@ export default function TripChatModal({
                     </button>
                   </div>
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1 sm:gap-2 min-w-0">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1122,7 +1204,7 @@ export default function TripChatModal({
                     onClick={() => fileInputRef.current?.click()}
                     disabled={sending || recording || !selectedDriverId}
                     title="إرفاق صورة أو صوت"
-                    className="shrink-0 w-10 h-10 rounded-full text-gray-500 hover:text-[#075e54] hover:bg-white flex items-center justify-center transition-colors disabled:opacity-40"
+                    className="shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full text-gray-500 hover:text-[#075e54] hover:bg-white flex items-center justify-center transition-colors disabled:opacity-40"
                   >
                     <Paperclip className="w-5 h-5" />
                   </button>
@@ -1131,7 +1213,7 @@ export default function TripChatModal({
                     onClick={recording ? stopRecording : startRecording}
                     disabled={sending || !selectedDriverId}
                     title={recording ? "إيقاف التسجيل" : "تسجيل صوت"}
-                    className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
+                    className={`shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
                       recording
                         ? "bg-red-500 text-white hover:bg-red-600"
                         : "text-gray-500 hover:text-[#075e54] hover:bg-white"
@@ -1143,8 +1225,8 @@ export default function TripChatModal({
                     type="button"
                     onClick={handleSendLocation}
                     disabled={sending || sendingLocation || recording || !selectedDriverId}
-                    title="إرسال الموقع الحالي"
-                    className="shrink-0 w-10 h-10 rounded-full text-gray-500 hover:text-[#075e54] hover:bg-white flex items-center justify-center transition-colors disabled:opacity-40"
+                    title="اختيار موقع اللقاء وإرساله"
+                    className="shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-full text-gray-500 hover:text-[#075e54] hover:bg-white flex items-center justify-center transition-colors disabled:opacity-40"
                   >
                     {sendingLocation ? (
                       <div className="w-4 h-4 border-2 border-[#075e54] border-t-transparent rounded-full animate-spin" />
@@ -1159,13 +1241,13 @@ export default function TripChatModal({
                     onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSend()}
                     placeholder={selectedDriverId ? "اكتب رسالة..." : "اختاري سائقًا أولًا..."}
                     disabled={sending || recording || !selectedDriverId}
-                    className="flex-1 rounded-full border-0 bg-white px-4 py-2.5 text-sm text-right outline-none focus:ring-1 focus:ring-[#075e54]/30 disabled:opacity-50 shadow-sm"
+                    className="flex-1 min-w-0 rounded-full border-0 bg-white px-3 sm:px-4 py-2 sm:py-2.5 text-sm text-right outline-none focus:ring-1 focus:ring-[#075e54]/30 disabled:opacity-50 shadow-sm"
                   />
                   <button
                     type="button"
                     onClick={handleSend}
                     disabled={sending || recording || (!inputText.trim() && attachments.length === 0) || !selectedDriverId}
-                    className="shrink-0 w-11 h-11 rounded-full bg-[#075e54] text-white flex items-center justify-center hover:bg-[#128c7e] transition-colors disabled:opacity-40 shadow-sm"
+                    className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#075e54] text-white flex items-center justify-center hover:bg-[#128c7e] transition-colors disabled:opacity-40 shadow-sm"
                   >
                     <Send className="w-5 h-5 -scale-x-100" />
                   </button>
@@ -1188,6 +1270,7 @@ export default function TripChatModal({
           subtitle={tripLabel}
           size="2xl"
           bodyScroll={false}
+          mobileFullHeight
         >
           {chatPanel}
         </AppModal>
@@ -1234,14 +1317,17 @@ export default function TripChatModal({
       <AppModal
         isOpen={paymentOpen}
         onClose={() => !paymentLoading && setPaymentOpen(false)}
-        title="إنشاء رابط دفع"
+        title="طلب دفع في الشات"
         subtitle={tripLabel ? `الرحلة #${tripId} — ${tripLabel}` : `الرحلة #${tripId}`}
         size="sm"
         zIndex={10050}
         isSubmitting={paymentLoading}
       >
         <div className="space-y-4" dir="rtl">
-          <ModalField label="المبلغ" hint="اختياري — يُرسل للبوابة إن وُجد">
+          <p className="text-xs text-gray-500 leading-relaxed">
+            يُرسل للسيرفر رسالة <span className="font-mono text-[10px]">type=payment</span> بالمبلغ — تطبيق السائق يعرض بوابة الدفع (بدون رابط Stripe منفصل).
+          </p>
+          <ModalField label="المبلغ المطلوب" required>
             <input
               type="number"
               min="0"
@@ -1249,49 +1335,40 @@ export default function TripChatModal({
               value={paymentAmount}
               onChange={(e) => setPaymentAmount(e.target.value)}
               className={modalInputClass}
-              placeholder="مثال: 500"
-              disabled={paymentLoading || Boolean(paymentLink)}
+              placeholder="مثال: 20"
+              disabled={paymentLoading}
             />
           </ModalField>
-
-          {!paymentLink ? (
-            <button
-              type="button"
-              onClick={handleCreatePaymentLink}
+          <ModalField label="نص الرسالة" hint="الافتراضي: الرحلة">
+            <input
+              type="text"
+              value={paymentNote}
+              onChange={(e) => setPaymentNote(e.target.value)}
+              className={modalInputClass}
+              placeholder="الرحلة"
               disabled={paymentLoading}
-              className="w-full py-3 rounded-xl bg-[#c9a84c] text-white text-sm font-bold hover:bg-[#b8973f] transition-colors disabled:opacity-60"
-            >
-              {paymentLoading ? "جاري الإنشاء..." : "إنشاء الرابط"}
-            </button>
-          ) : (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-                <p className="text-[10px] text-gray-400 mb-1">رابط الدفع</p>
-                <p className="text-xs text-gray-800 break-all leading-relaxed">{paymentLink}</p>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-gray-300 text-gray-700 text-sm font-semibold hover:bg-gray-50"
-                >
-                  {linkCopied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4" />}
-                  {linkCopied ? "تم النسخ" : "نسخ"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSendLinkInChat}
-                  disabled={sending || !selectedDriverId}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#075e54] text-white text-sm font-semibold hover:bg-[#128c7e] disabled:opacity-50"
-                >
-                  <Send className="w-4 h-4 -scale-x-100" />
-                  إرسال في الشات
-                </button>
-              </div>
-            </div>
-          )}
+            />
+          </ModalField>
+          <button
+            type="button"
+            onClick={handleSendPaymentInChat}
+            disabled={paymentLoading || !selectedDriverId}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-[#075e54] text-white text-sm font-bold hover:bg-[#128c7e] transition-colors disabled:opacity-50"
+          >
+            <Send className="w-4 h-4 -scale-x-100" />
+            {paymentLoading ? "جاري الإرسال..." : "إرسال طلب الدفع"}
+          </button>
         </div>
       </AppModal>
+
+      {locationPickerOpen && (
+        <MapPickerModal
+          title="اختر موقع اللقاء"
+          confirmLabel="إرسال موقع اللقاء"
+          onClose={() => setLocationPickerOpen(false)}
+          onConfirm={handleConfirmChatLocation}
+        />
+      )}
     </>
   );
 }

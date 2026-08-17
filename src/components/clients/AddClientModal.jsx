@@ -6,7 +6,8 @@ import {
   sanitizePhoneInputFiveStart,
   validatePhoneTenDigitsFiveStart,
 } from "../../lib/phoneValidation";
-import { fetchCities, NATIONALITY_OPTIONS } from "../../services/cityService.js";
+import { fetchCities } from "../../services/cityService.js";
+import { useNationalities } from "../../hooks/useNationalities.js";
 
 const EMPTY_FORM = { name: "", phone: "", address: "", gender: "", nationality: "" };
 
@@ -16,6 +17,7 @@ export default function AddClientModal({ isOpen, onClose, onSuccess }) {
   const [saving, setSaving] = useState(false);
   const [cities, setCities] = useState([]);
   const [citiesLoading, setCitiesLoading] = useState(false);
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(isOpen);
 
   const phoneValidation = useMemo(
     () => validatePhoneTenDigitsFiveStart(formData.phone),
@@ -48,7 +50,7 @@ export default function AddClientModal({ isOpen, onClose, onSuccess }) {
       return;
     }
     if (!phoneValidation.valid) {
-      toast.error(phoneValidation.message || "أدخل رقم هاتف صحيح (10 أرقام تبدأ بـ 5)");
+      toast.error(phoneValidation.message || "أدخل رقم هاتف صحيح (9 أرقام تبدأ بـ 5)");
       return;
     }
     if (!formData.gender) {
@@ -102,8 +104,8 @@ export default function AddClientModal({ isOpen, onClose, onSuccess }) {
                 onChange={(e) =>
                   setFormData({ ...formData, phone: sanitizePhoneInputFiveStart(e.target.value) })
                 }
-                placeholder="5xxxxxxxxx"
-                maxLength={10}
+                placeholder="5xxxxxxxx"
+                maxLength={9}
                 className={`flex-1 rounded-xl border px-3 py-2.5 text-sm focus:outline-none bg-white text-left placeholder-gray-300 disabled:opacity-60 ${
                   phoneInvalid ? "border-red-300 focus:border-red-400" : "border-gray-200 focus:border-[#c9a84c]"
                 }`}
@@ -115,8 +117,8 @@ export default function AddClientModal({ isOpen, onClose, onSuccess }) {
               {phoneInvalid
                 ? phoneValidation.message
                 : formData.phone.length > 0
-                  ? "10 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxxx"
-                  : "كود السعودية +966 — 10 أرقام تبدأ بـ 5"}
+                  ? "9 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxx"
+                  : "كود السعودية +966 — 9 أرقام تبدأ بـ 5"}
             </p>
           </div>
         </ModalField>
@@ -145,15 +147,15 @@ export default function AddClientModal({ isOpen, onClose, onSuccess }) {
             value={formData.nationality}
             onChange={(e) => setFormData({ ...formData, nationality: e.target.value })}
             className={`${modalInputClass} appearance-none`}
-            disabled={saving}
+            disabled={saving || nationalitiesLoading}
           >
             <option value="" disabled hidden>
-              اختر الجنسية
+              {nationalitiesLoading ? "جاري تحميل الجنسيات..." : "اختر الجنسية"}
             </option>
-            {formData.nationality && !NATIONALITY_OPTIONS.includes(formData.nationality) && (
+            {formData.nationality && !nationalityOptions.includes(formData.nationality) && (
               <option value={formData.nationality}>{formData.nationality}</option>
             )}
-            {NATIONALITY_OPTIONS.map((n) => (
+            {nationalityOptions.map((n) => (
               <option key={n} value={n}>
                 {n}
               </option>

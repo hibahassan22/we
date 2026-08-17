@@ -1,3 +1,5 @@
+import { trackedFetch } from "../lib/trackedApi.js";
+
 const API_BASE = "/api";
 
 const NOTE_TYPE_VALUES = new Set(["ملاحظه", "ملاحظة", "note"]);
@@ -127,7 +129,7 @@ export async function createDriverViolation({
     body.rating = Number(rating);
   }
 
-  const res = await fetch(`${API_BASE}/driver-violations`, {
+  const res = await trackedFetch(`${API_BASE}/driver-violations`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),

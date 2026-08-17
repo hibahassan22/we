@@ -26,12 +26,20 @@ import {
   requestDeletePassenger,
 } from "../services/tripService.js";
 import { loadTripPayments, saveTripPayment } from "../lib/tripPaymentProofs.js";
+import { isTripCommissionFullyPaid } from "../lib/tripFormUtils.js";
+import { isCancelledTrip } from "../lib/tripWithoutStatus.js";
+import {
+  findPendingTripRefund,
+  PENDING_TRIP_REFUND_MESSAGE,
+  tripIndicatesPendingRefund,
+} from "../services/refundService.js";
 import {
   fetchCustomersList,
   findCustomerIdByPassenger,
 } from "../services/customerService.js";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { extractTripMapPoints, formatMapCoords, mapsUrlForPoint } from "../lib/tripMapLocation.js";
 
 const TABS = [
@@ -374,10 +382,7 @@ export default function TripDetailsPage() {
   const navigate = useNavigate();
   const { tripId } = useParams();
   const toast = useToast();
-  const { can } = usePermissions();
-  const canEdit = can(PERMISSIONS.TRIPS_EDIT);
-  const canAddPayment = can(PERMISSIONS.TRIPS_PAYMENT_ADD);
-  const canChangeStatus = can(PERMISSIONS.TRIPS_STATUS_CHANGE);
+  const { can, canId } = usePermissions();
   const canAssign = can(PERMISSIONS.TRIPS_OFFERED_ASSIGN);
   const canDeleteOffered = can(PERMISSIONS.TRIPS_ADS_DELETE);
 
@@ -402,6 +407,8 @@ export default function TripDetailsPage() {
   const [proofImageUrl, setProofImageUrl] = useState(null);
   const [customersList, setCustomersList] = useState([]);
   const [localPayments, setLocalPayments] = useState(() => loadTripPayments(tripId));
+  const [pendingRefund, setPendingRefund] = useState(null);
+  const [pendingRefundLoading, setPendingRefundLoading] = useState(false);
 
   useEffect(() => {
     setLocalPayments(loadTripPayments(tripId));
@@ -433,7 +440,24 @@ export default function TripDetailsPage() {
     }
   }, [tripId]);
 
+  const refreshPendingRefund = useCallback(async () => {
+    if (!tripId) {
+      setPendingRefund(null);
+      return;
+    }
+    setPendingRefundLoading(true);
+    try {
+      const pending = await findPendingTripRefund(tripId);
+      setPendingRefund(pending);
+    } catch {
+      setPendingRefund(null);
+    } finally {
+      setPendingRefundLoading(false);
+    }
+  }, [tripId]);
+
   useEffect(() => { fetchTrip(); }, [tripId, fetchTrip]);
+  useEffect(() => { refreshPendingRefund(); }, [tripId, refreshPendingRefund]);
 
   const applyTripUpdate = useCallback((updated) => {
     const next = normalizeWithoutDriverTrip(normalizeTrip(updated?.trip ?? updated));
@@ -540,6 +564,21 @@ export default function TripDetailsPage() {
   const payments = buildPayments(trip, localPayments);
   const dName = driverName(trip.driver);
   const tripHasDriver = hasAssignedDriver(trip);
+  const isAssignedTrip = tripHasDriver;
+  const canEdit = isAssignedTrip
+    ? canId(API_PERM.UPDATE_TRIP)
+    : canId(API_PERM.TRIP_EDIT_OFFERED_PAGE);
+  const canAddPayment =
+    isAssignedTrip
+    && canId(API_PERM.ADD_PAYMENT)
+    && !isCancelledTrip(trip)
+    && !isTripCommissionFullyPaid(trip);
+  const hasPendingRefund = Boolean(pendingRefund) || tripIndicatesPendingRefund(trip);
+  const canChangeStatus = !isCancelledTrip(trip) && (
+    isAssignedTrip
+      ? canId(API_PERM.UPDATE_TRIP)
+      : canId(API_PERM.TRIP_EDIT_OFFERED_PAGE)
+  );
   const passengers = extractTripPassengers(trip);
   const enrichedPassengers = enrichPassengersWithCustomerIds(passengers, customersList);
   const tripCustomerId = resolveTripCustomerId(trip, passengers, customersList);
@@ -580,6 +619,11 @@ export default function TripDetailsPage() {
                 <span className={`border text-[11px] px-3.5 py-1.5 rounded-lg ${statusBadgeClass(tripStatus)}`}>
                   {tripStatus}
                 </span>
+                {hasPendingRefund && (
+                  <span className="border border-amber-300 text-amber-700 bg-amber-50 text-[11px] px-3.5 py-1.5 rounded-lg font-semibold">
+                    طلب استرداد معلّق
+                  </span>
+                )}
               </div>
             </div>
             <div className="flex gap-2 shrink-0">
@@ -747,8 +791,23 @@ export default function TripDetailsPage() {
                 </h3>
                 <div className="flex gap-2">
                   {canEdit && (
-                  <button type="button" onClick={() => setShowRefund(true)}
-                    className="inline-flex items-center gap-1.5 bg-white border border-gray-200 text-gray-600 text-[11px] font-bold px-3.5 py-2 rounded-xl hover:bg-gray-50 transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (hasPendingRefund) {
+                        toast.error(PENDING_TRIP_REFUND_MESSAGE);
+                        return;
+                      }
+                      setShowRefund(true);
+                    }}
+                    disabled={pendingRefundLoading}
+                    title={hasPendingRefund ? PENDING_TRIP_REFUND_MESSAGE : undefined}
+                    className={`inline-flex items-center gap-1.5 bg-white border text-[11px] font-bold px-3.5 py-2 rounded-xl transition-colors ${
+                      hasPendingRefund
+                        ? "border-amber-200 text-amber-600/70 cursor-not-allowed bg-amber-50/40"
+                        : "border-gray-200 text-gray-600 hover:bg-gray-50"
+                    }`}
+                  >
                     <RefreshCw className="w-3.5 h-3.5" /> معالجة إسترداد
                   </button>
                   )}
@@ -760,6 +819,15 @@ export default function TripDetailsPage() {
                   )}
                 </div>
               </div>
+              {hasPendingRefund && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-right">
+                  <p className="text-sm font-semibold text-amber-800">يوجد طلب استرداد معلّق</p>
+                  <p className="text-xs text-amber-700 mt-1">
+                    لا يمكن إرسال طلب استرداد جديد لهذه الرحلة حتى تتم الموافقة أو الرفض في مركز الموافقات.
+                    {pendingRefund?.id != null ? ` (طلب #${pendingRefund.id})` : ""}
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="bg-[#eef4ff] border border-blue-100 rounded-2xl py-5 px-4 text-center">
                   <span className="text-blue-500 text-[11px] font-bold block mb-1.5">إجمالي سعر الرحلة</span>
@@ -875,7 +943,12 @@ export default function TripDetailsPage() {
         driverId={trip.driver?.id ?? trip.driver_id}
         amountPaid={paid}
         tripPrice={total}
-        onSuccess={() => fetchTrip({ silent: true })}
+        blocked={hasPendingRefund}
+        blockedMessage={PENDING_TRIP_REFUND_MESSAGE}
+        onSuccess={() => {
+          fetchTrip({ silent: true });
+          refreshPendingRefund();
+        }}
       />
       <TripChangeStatusModal
         isOpen={showStatus}

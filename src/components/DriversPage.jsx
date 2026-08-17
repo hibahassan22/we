@@ -22,6 +22,7 @@ import { createDriverViolation } from "../services/driverViolationsService.js";
 import { fetchBrokers } from "../services/brokerService.js";
 import { fetchAllDrivers } from "../services/driverSaleChatService.js";
 import { getDriverBankingData, mergeDriverFinancialFields } from "../lib/driverBanking.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 const BASE = "https://drivo1.elmoroj.com/api";
 
 const EXPORT_COLUMNS = [
@@ -32,7 +33,7 @@ const EXPORT_COLUMNS = [
   { key: "is_broker",          label: "وسيط" },
   { key: "status",             label: "حالة الحساب" },
   { key: "balance",            label: "الرصيد (ر.س)" },
-  { key: "banking_status",     label: "الحالة البنكية" },
+  { key: "banking_status",     label: "قانونية الاسناد" },
   { key: "trips_count",        label: "عدد الرحلات" },
   { key: "profile_completion", label: "اكتمال الملف (%)" },
 ];
@@ -47,7 +48,7 @@ const DRIVERS_COLUMNS = [
   { key: "is_broker",          label: "وسيط" },
   { key: "status",             label: "حالة الحساب" },
   { key: "balance",            label: "الرصيد" },
-  { key: "banking_status",     label: "الحالة البنكية" },
+  { key: "banking_status",     label: "قانونية الاسناد" },
   { key: "trips_count",        label: "عدد الرحلات" },
   { key: "profile_completion", label: "اكتمال الملف" },
 ];
@@ -578,30 +579,28 @@ export default function DriversPage() {
 
   const fetchDrivers = useCallback(() => {
     setLoading(true);
-    fetch(`${BASE}/drivers`)
-      .then(r => r.json())
-      .then(d => {
-        const list = Array.isArray(d) ? d : [];
-        setDrivers(list.map((drv) => normalizeDriverStatusFields(drv, statuses)));
+    fetchAllDrivers()
+      .then((list) => {
+        const rows = Array.isArray(list) ? list : [];
+        setDrivers(rows.map((drv) => normalizeDriverStatusFields(drv, statuses)));
         setLoading(false);
       })
-      .catch(e => { setError(e.message); setLoading(false); toast.error("فشل تحميل السائقين"); });
+      .catch((e) => { setError(e.message); setLoading(false); toast.error("فشل تحميل السائقين"); });
   }, [statuses, toast]);
 
   useEffect(() => { fetchDrivers(); }, [fetchDrivers]);
 
   useEffect(() => {
     const onDriversRefresh = () => {
-      fetch(`${BASE}/drivers`)
-        .then((r) => r.json())
-        .then((d) => {
-          const list = (Array.isArray(d) ? d : []).map((drv) =>
+      fetchAllDrivers()
+        .then((list) => {
+          const rows = (Array.isArray(list) ? list : []).map((drv) =>
             normalizeDriverStatusFields(drv, statuses),
           );
-          setDrivers(list);
+          setDrivers(rows);
           setSelectedDriver((prev) => {
             if (!prev?.id) return prev;
-            const fresh = list.find((row) => String(row.id) === String(prev.id));
+            const fresh = rows.find((row) => String(row.id) === String(prev.id));
             return fresh ? { ...prev, ...fresh } : prev;
           });
         })
@@ -639,7 +638,8 @@ export default function DriversPage() {
     if (!modalState.driver) return;
     setDeleteLoading(true);
     try {
-      await fetch(`${BASE}/drivers/${modalState.driver.id}`, { method: "DELETE" });
+      const url = `${BASE}/drivers/${modalState.driver.id}`;
+      await trackedFetch(url, { method: "DELETE" });
       if (selectedDriver?.id === modalState.driver.id) setSelectedDriver(null);
       fetchDrivers();
       toast.success(`تم حذف السائق بنجاح`);
@@ -788,9 +788,9 @@ export default function DriversPage() {
               </div>
             </div>
           </div>
-          {/* الحالة البنكية */}
+          {/* قانونية الاسناد */}
           <div className="flex flex-col gap-1.5 min-w-[130px] flex-1">
-            <label className="text-xs text-gray-500 font-semibold">الحالة البنكية</label>
+            <label className="text-xs text-gray-500 font-semibold">قانونية الاسناد</label>
             <div className="relative">
               <select value={filterBanking} onChange={(e) => setFilterBanking(e.target.value)}
                 className="w-full h-9 border border-gray-200 rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">

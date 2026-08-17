@@ -1,39 +1,75 @@
+import { getIdToken } from "./authService.js";
+
 const API_BASE = "/api";
 
-/**
- * إنشاء رابط دفع لرحلة.
- * POST /api/trips/{tripId}/payment-link
- */
-export async function createTripPaymentLink(tripId, { amount, driverId } = {}) {
-  const body = {};
-  if (amount != null && amount !== "") body.amount = Number(amount);
-  if (driverId) body.driver_id = driverId;
+function linkFromObject(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const direct =
+    obj.payment_link
+    ?? obj.payment_url
+    ?? obj.checkout_url
+    ?? obj.link
+    ?? obj.url;
+  if (direct) return String(direct).trim();
+  const text = String(obj.message ?? "");
+  const match = text.match(/https?:\/\/[^\s<>"']+/i);
+  return match ? match[0].replace(/[),.;]+$/, "") : "";
+}
 
-  const res = await fetch(`${API_BASE}/trips/${encodeURIComponent(tripId)}/payment-link`, {
+/** يستخرج رابط بوابة الدفع من استجابة API أو رسالة شات */
+export function extractGatewayLinkFromApiJson(json) {
+  if (!json || typeof json !== "object") return "";
+  const fromData = linkFromObject(json.data);
+  if (fromData) return fromData;
+  return linkFromObject(json);
+}
+
+async function authJsonHeaders() {
+  const token = await getIdToken();
+  const headers = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/**
+ * إنشاء رابط دفع Stripe Checkout عبر الخادم المحلي:
+ * POST /api/stripe/create-checkout-link
+ */
+export async function createTripPaymentLink(tripId, { amount, driverId, description } = {}) {
+  const tid = String(tripId ?? "").trim();
+  if (!tid) throw new Error("معرّف الرحلة غير صالح");
+
+  const res = await fetch(`${API_BASE}/stripe/create-checkout-link`, {
     method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
+    headers: await authJsonHeaders(),
+    body: JSON.stringify({
+      trip_id: tid,
+      amount,
+      driver_id: driverId || undefined,
+      description: description || undefined,
+    }),
   });
 
   const json = await res.json().catch(() => ({}));
+  const link = extractGatewayLinkFromApiJson(json);
+
   if (!res.ok) {
-    throw new Error(json?.message ?? json?.error ?? `فشل إنشاء رابط الدفع (${res.status})`);
+    throw new Error(
+      json?.message
+      ?? json?.error
+      ?? (res.status === 503
+        ? "شغّلي خادم Stripe: npm run dev:admin-api وأضيفي STRIPE_SECRET_KEY في .env"
+        : res.status === 500
+          ? `خطأ Stripe: ${json?.message ?? "تحققي من المفتاح والعملة والحد الأدنى للمبلغ"}`
+          : `فشل إنشاء رابط Stripe (${res.status})`),
+    );
   }
 
-  const link =
-    json?.link ??
-    json?.payment_link ??
-    json?.url ??
-    json?.data?.link ??
-    json?.data?.payment_link ??
-    json?.data?.url ??
-    null;
-
   if (!link) {
-    throw new Error("تم إنشاء الطلب لكن لم يُرجع السيرفر رابط دفع");
+    throw new Error("Stripe لم يُرجع رابط دفع");
   }
 
   return { link, raw: json };

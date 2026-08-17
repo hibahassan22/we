@@ -62,7 +62,7 @@ export default function ConversationsPage() {
   const tripIds = useMemo(() => rows.map((r) => r.tripId), [rows]);
 
   useTripChatListRealtime(
-    tripIds,
+    rows,
     useCallback((incoming) => {
       setRows((prev) => upsertTripChatListFromMessage(prev, incoming, {
         myId,

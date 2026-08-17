@@ -28,6 +28,7 @@ const SEARCH_PLACEHOLDERS = {
   "/employee-profile": "ابحث باسم الموظف أو الهاتف...",
   "/system": "ابحث في إعدادات النظام...",
   "/accounts": "ابحث في الحسابات...",
+  "/accounts/payments": "ابحث في الدفعات...",
   "/accounts/drivers": "ابحث عن سائق أو عملية...",
   "/accounts/requests": "ابحث في الطلبات...",
   "/accounts/requests/withdrawal": "ابحث باسم السائق أو المبلغ...",

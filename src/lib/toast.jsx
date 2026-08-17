@@ -54,7 +54,7 @@ export function ToastProvider({ children }) {
   return (
     <ToastContext.Provider value={add}>
       {children}
-      <div className="fixed bottom-5 left-5 z-[200] flex flex-col gap-2.5 pointer-events-none" dir="rtl">
+      <div className="fixed bottom-5 left-5 z-[10100] flex flex-col gap-2.5 pointer-events-none" dir="rtl">
         {toasts.map(t => (
           <div key={t.id}
             className={"flex items-center gap-3 px-4 py-3 rounded-2xl shadow-2xl min-w-[260px] max-w-xs pointer-events-auto " + STYLES[t.type]}

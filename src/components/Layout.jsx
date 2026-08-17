@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuthContext } from "../context/AuthContext.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
+import { PERMISSIONS } from "../lib/permissions.js";
 import { useUnreadCount } from "../lib/useUnreadCount";
 import { useChatUnreadCount, isChatDriverUnread, markChatDriverRead } from "../lib/useChatUnread";
 import { subscribeNotifications, markAllAsRead, markAsRead, initNotificationsCollection, isNotificationUnread, syncBackendNotifications } from "../services/notifications";
@@ -19,14 +20,19 @@ import {
   isMessageRead,
 } from "../services/driverSaleChatService.js";
 import { formatChatTime, driverDisplayName, tripMessageAudios } from "../services/tripChatService.js";
-import { appendUniqueMessage, normalizeChatMessage } from "../lib/chatRealtime.js";
+import { appendUniqueMessage, normalizeChatMessage, applyReadReceiptToMessages } from "../lib/chatRealtime.js";
 import { useDriverSaleChatRealtime } from "../hooks/useChatRealtime.js";
 import { subscribeDriverSaleChat } from "../lib/chatRealtime.js";
 import { useToast } from "../lib/toast.jsx";
 import PageTransition from "./PageTransition";
 import ChatMediaImage from "./ui/ChatMediaImage.jsx";
+import ChatMessageTicks from "./ui/ChatMessageTicks.jsx";
+import MapPickerModal from "./ui/MapPickerModal";
 import { useGlobalSearch, getSearchPlaceholder } from "../hooks/useGlobalSearch";
 import { assetUrl } from "../lib/assetUrl.js";
+import { useVoiceRecorder } from "../hooks/useVoiceRecorder.js";
+import { isAudioFile } from "../lib/chatAudioUpload.js";
+import { locationChatMessage } from "../lib/tripMapLocation.js";
 
 const fmtDate = (ts) => { if (!ts) return ""; const d = ts?.toDate ? ts.toDate() : new Date(ts); const diff = Math.floor((Date.now()-d)/1000); if (diff<60) return "منذ لحظات"; if (diff<3600) return "منذ "+Math.floor(diff/60)+"د"; if (diff<86400) return "منذ "+Math.floor(diff/3600)+"س"; return d.toLocaleDateString("ar-EG"); };
 
@@ -113,8 +119,9 @@ function NotificationsDropdown({ onClose }) {
   const ref = useRef(null);
   useEffect(() => { const u = subscribeNotifications(setItems); return u; }, []);
   useEffect(() => {
-    syncBackendNotifications();
-    const poll = setInterval(syncBackendNotifications, 30_000);
+    syncBackendNotifications({ force: true });
+    // أثناء فتح القائمة: مزامنة نادرة فقط (الـ Layout بيعمل المزامنة الخلفية)
+    const poll = setInterval(() => syncBackendNotifications(), 3 * 60_000);
     return () => clearInterval(poll);
   }, []);
   useEffect(() => {
@@ -147,7 +154,7 @@ function NotificationsDropdown({ onClose }) {
 
   const displayed = filter==="unread" ? items.filter(isNotificationUnread) : filter==="read" ? items.filter(n=>!isNotificationUnread(n)) : items.slice(0,12);
   return (
-    <div ref={ref} className="absolute top-12 left-0 z-50 w-96 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden" dir="rtl" style={{animation:"dropDown 0.2s ease"}}>
+    <div ref={ref} className="absolute top-12 left-0 z-50 w-[min(24rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden" dir="rtl" style={{animation:"dropDown 0.2s ease"}}>
       <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-l from-[#9C6402] to-[#E6C76A]">
         <button type="button" onClick={handleMarkAllAsRead} disabled={markingAll} className="text-[10px] text-white/80 hover:text-white border border-white/30 px-2 py-1 rounded-lg disabled:opacity-60">{markingAll ? "..." : "تحديد الكل مقروء"}</button>
         <div className="flex items-center gap-2"><h3 className="text-white font-bold text-sm">الاشعارات</h3><BellIcon /></div>
@@ -192,6 +199,7 @@ function ChatModal({ isOpen, onClose, currentUser }) {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendingLocation, setSendingLocation] = useState(false);
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [search, setSearch] = useState("");
   const bottomRef = useRef(null);
@@ -272,6 +280,11 @@ function ChatModal({ isOpen, onClose, currentUser }) {
       }));
     }, [selectedPartnerId]),
     isOpen && Boolean(selected) && Boolean(myId) && Boolean(selectedPartnerId),
+    {
+      onRead: (receipt) => {
+        setMessages((prev) => applyReadReceiptToMessages(prev, receipt));
+      },
+    },
   );
 
   // Global listener: mark unread badge for any driver message while modal is closed or different driver selected
@@ -317,7 +330,9 @@ function ChatModal({ isOpen, onClose, currentUser }) {
   }, [isOpen, onClose]);
 
   const handlePickFiles = (e) => {
-    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
+    const files = Array.from(e.target.files || []).filter(
+      (f) => f.type.startsWith("image/") || f.type.startsWith("audio/") || isAudioFile(f),
+    );
     if (files.length) setAttachments((prev) => [...prev, ...files]);
     e.target.value = "";
   };
@@ -359,6 +374,35 @@ function ChatModal({ isOpen, onClose, currentUser }) {
     return true;
   };
 
+  const sendVoiceFile = useCallback(async (file) => {
+    setSending(true);
+    try {
+      const ok = await sendMessagePayload({
+        text: "",
+        files: [file],
+        previewLabel: "🎤 تسجيل صوت",
+      });
+      if (ok) setAttachments([]);
+    } catch (err) {
+      toast.error(err.message || "فشل إرسال التسجيل");
+      throw err;
+    } finally {
+      setSending(false);
+    }
+  }, [sendMessagePayload, toast]);
+
+  const { recording, recordSecs, startRecording, stopRecording } = useVoiceRecorder({
+    canRecord: () => {
+      if (!selected || !myId) {
+        if (!myId) toast.error("يجب تسجيل الدخول لإرسال رسالة");
+        return false;
+      }
+      return true;
+    },
+    onSendFile: sendVoiceFile,
+    onError: (msg) => toast.error(msg),
+  });
+
   const send = async () => {
     const text = inputText.trim();
     if ((!text && attachments.length === 0) || !selected || !myId) {
@@ -388,29 +432,24 @@ function ChatModal({ isOpen, onClose, currentUser }) {
       if (!myId) toast.error("يجب تسجيل الدخول لإرسال رسالة");
       return;
     }
-    if (!navigator.geolocation) {
-      toast.error("خدمة الموقع غير مدعومة في المتصفح");
+    setLocationPickerOpen(true);
+  };
+
+  const handleConfirmChatLocation = async (coords) => {
+    setLocationPickerOpen(false);
+    const text = locationChatMessage(coords);
+    if (!text) {
+      toast.error("موقع غير صالح");
       return;
     }
     setSendingLocation(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const { latitude, longitude } = pos.coords;
-          const url = `https://www.google.com/maps?q=${latitude},${longitude}`;
-          await sendMessagePayload({ text: `📍 الموقع: ${url}`, previewLabel: "📍 موقع" });
-        } catch (err) {
-          toast.error(err.message || "فشل إرسال الموقع");
-        } finally {
-          setSendingLocation(false);
-        }
-      },
-      (err) => {
-        setSendingLocation(false);
-        toast.error(err.code === err.PERMISSION_DENIED ? "تم رفض إذن الوصول للموقع" : "تعذر تحديد الموقع");
-      },
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    try {
+      await sendMessagePayload({ text, previewLabel: "📍 موقع" });
+    } catch (err) {
+      toast.error(err.message || "فشل إرسال الموقع");
+    } finally {
+      setSendingLocation(false);
+    }
   };
 
   const selectDriver = (driver) => {
@@ -584,7 +623,7 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
                                 </svg>
-                                عرض الموقع على الخريطة
+                                التوجه لموقع اللقاء
                               </a>
                             ) : (
                               m.message && !/^تسجيل صوت$|^صورة$|^مرفق$/.test(m.message) && <p className="whitespace-pre-wrap break-words">{m.message}</p>
@@ -617,18 +656,8 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                             )}
                           </div>
                           <div className="flex items-center gap-1 px-1">
-                            <span className="text-[10px] text-gray-400">{formatChatTime(m.created_at)}</span>
-                            {isMe && (
-                              read ? (
-                                <svg className="w-4 h-4 text-sky-500" viewBox="0 0 18 14" fill="currentColor" title="تم القراءة">
-                                  <path d="M6.5 10.6 2.9 7l-1 1 4.6 4.6L16.1 3 15.1 2zM12.9 3 11.9 2 7.6 6.3l1 1z" />
-                                </svg>
-                              ) : (
-                                <svg className="w-4 h-4 text-gray-400" viewBox="0 0 18 14" fill="currentColor" title="تم الإرسال">
-                                  <path d="M6.5 10.6 2.9 7l-1 1 4.6 4.6L16.1 3 15.1 2z" />
-                                </svg>
-                              )
-                            )}
+                            <span className="text-[10px] leading-none text-gray-400">{formatChatTime(m.created_at)}</span>
+                            {isMe && <ChatMessageTicks read={read} />}
                           </div>
                         </div>
                       );
@@ -641,8 +670,19 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                   {attachments.length > 0 && (
                     <div className="flex flex-wrap gap-2 mb-3">
                       {attachments.map((file, idx) => (
-                        <div key={idx} className="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200">
-                          <img src={URL.createObjectURL(file)} alt="مرفق" className="w-full h-full object-cover" />
+                        <div key={idx} className="relative rounded-lg overflow-hidden border border-gray-200">
+                          {file.type.startsWith("audio/") || isAudioFile(file) ? (
+                            <div className="flex items-center gap-2 px-2 py-1.5 bg-gray-50 min-w-[120px]">
+                              <span className="text-lg">🎤</span>
+                              <audio controls preload="metadata" className="h-8 max-w-[100px]">
+                                <source src={URL.createObjectURL(file)} />
+                              </audio>
+                            </div>
+                          ) : (
+                            <div className="w-16 h-16">
+                              <img src={URL.createObjectURL(file)} alt="مرفق" className="w-full h-full object-cover" />
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={() => removeAttachment(idx)}
@@ -658,7 +698,7 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/*,audio/*"
                       multiple
                       onChange={handlePickFiles}
                       className="hidden"
@@ -667,7 +707,7 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       disabled={sending}
-                      title="إرفاق صور"
+                      title="إرفاق صور أو صوت"
                       className="w-9 h-9 rounded-xl text-gray-500 hover:text-[#c9a84c] hover:bg-white flex items-center justify-center shrink-0 transition-colors disabled:opacity-40"
                     >
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -676,9 +716,30 @@ function ChatModal({ isOpen, onClose, currentUser }) {
                     </button>
                     <button
                       type="button"
+                      onClick={recording ? stopRecording : startRecording}
+                      disabled={sending || !selected}
+                      title={recording ? "إيقاف التسجيل" : "تسجيل صوت"}
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 ${
+                        recording
+                          ? "bg-red-500 text-white animate-pulse"
+                          : "text-gray-500 hover:text-[#c9a84c] hover:bg-white"
+                      }`}
+                    >
+                      {recording ? (
+                        <span className="text-[10px] font-bold tabular-nums">
+                          {Math.floor(recordSecs / 60)}:{String(recordSecs % 60).padStart(2, "0")}
+                        </span>
+                      ) : (
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                        </svg>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={sendLocation}
                       disabled={sending || sendingLocation}
-                      title="إرسال الموقع الحالي"
+                      title="اختيار موقع اللقاء وإرساله"
                       className="w-9 h-9 rounded-xl text-gray-500 hover:text-[#c9a84c] hover:bg-white flex items-center justify-center shrink-0 transition-colors disabled:opacity-40"
                     >
                       {sendingLocation ? (
@@ -728,6 +789,15 @@ function ChatModal({ isOpen, onClose, currentUser }) {
         @keyframes chatPopIn { from { opacity: 0; transform: scale(0.96) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
         @keyframes dropDown   { from{opacity:0;transform:translateY(-8px)} to{opacity:1;transform:translateY(0)} }
       `}</style>
+
+      {locationPickerOpen && (
+        <MapPickerModal
+          title="اختر موقع اللقاء"
+          confirmLabel="إرسال موقع اللقاء"
+          onClose={() => setLocationPickerOpen(false)}
+          onConfirm={handleConfirmChatLocation}
+        />
+      )}
     </div>,
     document.body,
   );
@@ -736,21 +806,45 @@ function ChatModal({ isOpen, onClose, currentUser }) {
 export default function Layout({ children }) {
   const navigate    = useNavigate();
   const location    = useLocation();
-  const { user, signOut, roleLabel } = useAuthContext();
+  const { user, signOut, roleLabel, accountLabel } = useAuthContext();
   const [chatOpen,  setChatOpen]  = useState(false);
   const [bellOpen,  setBellOpen]  = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(() => isAccountsChildRoute(location.pathname));
   const [requestsOpen, setRequestsOpen] = useState(() => isRequestsChildRoute(location.pathname));
   const [reportsOpen, setReportsOpen] = useState(() => isReportsChildRoute(location.pathname));
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isLgUp, setIsLgUp] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches,
+  );
   const unreadCount = useUnreadCount();
   const chatUnreadCount = useChatUnreadCount();
   const { searchQuery, setSearchQuery } = useGlobalSearch();
   const searchPlaceholder = getSearchPlaceholder(location.pathname);
 
   useEffect(() => {
-    initNotificationsCollection();
-    const poll = setInterval(syncBackendNotifications, 60_000);
-    return () => clearInterval(poll);
+    let cancelled = false;
+    let poll;
+    const start = () => {
+      if (cancelled) return;
+      initNotificationsCollection();
+      syncBackendNotifications();
+      poll = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        syncBackendNotifications();
+      }, 5 * 60_000);
+    };
+    // أجّل المزامنة بعد أول رسم عشان الصفحة تفتح أسرع
+    const idle =
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(start, { timeout: 2500 })
+        : null;
+    const fallback = idle == null ? setTimeout(start, 1500) : null;
+    return () => {
+      cancelled = true;
+      if (idle != null && typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+      if (fallback) clearTimeout(fallback);
+      if (poll) clearInterval(poll);
+    };
   }, []);
 
   useEffect(() => {
@@ -768,13 +862,37 @@ export default function Layout({ children }) {
     }
   }, [location.pathname]);
 
-  const { isAdmin, canRoute } = usePermissions();
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => {
+      setIsLgUp(mq.matches);
+      if (mq.matches) setMobileNavOpen(false);
+    };
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen || isLgUp) return undefined;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [mobileNavOpen, isLgUp]);
+
+  const { isAdmin, canRoute, canSidebarRoute, can } = usePermissions();
   const firstName = user?.firstName ?? user?.fullName?.split(" ")[0] ?? "";
   const lastName  = user?.lastName  ?? "";
   const email     = user?.email ?? "";
   const avatar    = user?.imageUrl;
 
-  const navItems = ALL_NAV.filter((item) => isAdmin || canRoute(item.route));
+  const navItems = ALL_NAV.filter((item) => isAdmin || canSidebarRoute(item.route));
   const accountsChildren = ACCOUNTS_NAV.children
     .map((item) => {
       if (item.children) {
@@ -785,8 +903,15 @@ export default function Layout({ children }) {
     })
     .filter(Boolean);
   const reportsChildren = REPORTS_NAV.children.filter((item) => isAdmin || canRoute(item.route));
-  const showAccountsNav = accountsChildren.length > 0;
-  const showReportsNav = reportsChildren.length > 0;
+  const canShowAccountsGroup = isAdmin || can(PERMISSIONS.ACCOUNTS_MONEY_NAV);
+  const showAccountsNav = canShowAccountsGroup && accountsChildren.length > 0;
+  const canShowReportsGroup = isAdmin || can(PERMISSIONS.REPORTS_NAV);
+  const showReportsNav = canShowReportsGroup && reportsChildren.length > 0;
+  const isCompactSidebar = !isLgUp && !mobileNavOpen;
+
+  const closeMobileNav = useCallback(() => {
+    if (!isLgUp) setMobileNavOpen(false);
+  }, [isLgUp]);
 
   const renderNavButton = (item) => {
     const active =
@@ -796,12 +921,18 @@ export default function Layout({ children }) {
     return (
       <button
         key={item.route}
-        onClick={() => navigate(item.route)}
+        type="button"
+        title={isCompactSidebar ? item.label : undefined}
+        onClick={() => {
+          navigate(item.route);
+          closeMobileNav();
+        }}
         className={
-          "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+          "w-full flex items-center rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+          (isCompactSidebar ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2.5") +
           (active
-            ? "text-white shadow-sm scale-[1.01]"
-            : "text-gray-400 hover:text-white hover:scale-[1.01]")
+            ? " text-white shadow-sm scale-[1.01]"
+            : " text-gray-400 hover:text-white hover:scale-[1.01]")
         }
         style={active ? { background: "linear-gradient(90deg,#9C6402,#E6C76A)" } : undefined}
         onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "linear-gradient(90deg,#9C6402,#E6C76A)"; }}
@@ -810,8 +941,12 @@ export default function Layout({ children }) {
         <span className={"shrink-0 transition-transform group-hover:scale-110 " + (active ? "text-white" : "text-gray-500 group-hover:text-white")}>
           {item.icon}
         </span>
-        <span className="truncate">{item.label}</span>
-        {active && <span className="mr-auto w-1.5 h-1.5 bg-white rounded-full shrink-0" />}
+        {!isCompactSidebar && (
+          <>
+            <span className="truncate">{item.label}</span>
+            {active && <span className="mr-auto w-1.5 h-1.5 bg-white rounded-full shrink-0" />}
+          </>
+        )}
       </button>
     );
   };
@@ -823,12 +958,21 @@ export default function Layout({ children }) {
       <div className="space-y-0.5">
         <button
           type="button"
-          onClick={() => setAccountsOpen((open) => !open)}
+          title={isCompactSidebar ? ACCOUNTS_NAV.label : undefined}
+          onClick={() => {
+            if (isCompactSidebar) {
+              setMobileNavOpen(true);
+              setAccountsOpen(true);
+              return;
+            }
+            setAccountsOpen((open) => !open);
+          }}
           className={
-            "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+            "w-full flex items-center rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+            (isCompactSidebar ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2.5") +
             (groupActive
-              ? "text-white shadow-sm scale-[1.01]"
-              : "text-gray-400 hover:text-white hover:scale-[1.01]")
+              ? " text-white shadow-sm scale-[1.01]"
+              : " text-gray-400 hover:text-white hover:scale-[1.01]")
           }
           style={groupActive ? { background: "linear-gradient(90deg,#9C6402,#E6C76A)" } : undefined}
           onMouseEnter={(e) => { if (!groupActive) e.currentTarget.style.background = "linear-gradient(90deg,#9C6402,#E6C76A)"; }}
@@ -837,18 +981,22 @@ export default function Layout({ children }) {
           <span className={"shrink-0 transition-transform group-hover:scale-110 " + (groupActive ? "text-white" : "text-gray-500 group-hover:text-white")}>
             {ACCOUNTS_NAV.icon}
           </span>
-          <span className="truncate flex-1">{ACCOUNTS_NAV.label}</span>
-          <svg
-            className={`w-3.5 h-3.5 shrink-0 transition-transform ${accountsOpen ? "rotate-180" : ""} ${groupActive ? "text-white" : "text-gray-500 group-hover:text-white"}`}
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
+          {!isCompactSidebar && (
+            <>
+              <span className="truncate flex-1">{ACCOUNTS_NAV.label}</span>
+              <svg
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${accountsOpen ? "rotate-180" : ""} ${groupActive ? "text-white" : "text-gray-500 group-hover:text-white"}`}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </>
+          )}
         </button>
 
-        {accountsOpen && (
+        {accountsOpen && !isCompactSidebar && (
           <div className="mr-3 pr-2 border-r border-[#c9a84c]/20 space-y-0.5">
             {accountsChildren.map((child) => {
               if (child.children) {
@@ -889,7 +1037,10 @@ export default function Layout({ children }) {
                             <button
                               key={sub.route}
                               type="button"
-                              onClick={() => navigate(sub.route)}
+                              onClick={() => {
+                                navigate(sub.route);
+                                closeMobileNav();
+                              }}
                               className={
                                 "w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-all duration-200 text-right " +
                                 (active
@@ -916,7 +1067,10 @@ export default function Layout({ children }) {
                 <button
                   key={child.route}
                   type="button"
-                  onClick={() => navigate(child.route)}
+                  onClick={() => {
+                    navigate(child.route);
+                    closeMobileNav();
+                  }}
                   className={
                     "w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-200 text-right " +
                     (active
@@ -942,12 +1096,21 @@ export default function Layout({ children }) {
       <div className="space-y-0.5">
         <button
           type="button"
-          onClick={() => setReportsOpen((open) => !open)}
+          title={isCompactSidebar ? REPORTS_NAV.label : undefined}
+          onClick={() => {
+            if (isCompactSidebar) {
+              setMobileNavOpen(true);
+              setReportsOpen(true);
+              return;
+            }
+            setReportsOpen((open) => !open);
+          }}
           className={
-            "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+            "w-full flex items-center rounded-xl text-sm font-medium transition-all duration-200 text-right group " +
+            (isCompactSidebar ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2.5") +
             (groupActive
-              ? "text-white shadow-sm scale-[1.01]"
-              : "text-gray-400 hover:text-white hover:scale-[1.01]")
+              ? " text-white shadow-sm scale-[1.01]"
+              : " text-gray-400 hover:text-white hover:scale-[1.01]")
           }
           style={groupActive ? { background: "linear-gradient(90deg,#9C6402,#E6C76A)" } : undefined}
           onMouseEnter={(e) => { if (!groupActive) e.currentTarget.style.background = "linear-gradient(90deg,#9C6402,#E6C76A)"; }}
@@ -956,18 +1119,22 @@ export default function Layout({ children }) {
           <span className={"shrink-0 transition-transform group-hover:scale-110 " + (groupActive ? "text-white" : "text-gray-500 group-hover:text-white")}>
             {REPORTS_NAV.icon}
           </span>
-          <span className="truncate flex-1">{REPORTS_NAV.label}</span>
-          <svg
-            className={`w-3.5 h-3.5 shrink-0 transition-transform ${reportsOpen ? "rotate-180" : ""} ${groupActive ? "text-white" : "text-gray-500 group-hover:text-white"}`}
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
+          {!isCompactSidebar && (
+            <>
+              <span className="truncate flex-1">{REPORTS_NAV.label}</span>
+              <svg
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${reportsOpen ? "rotate-180" : ""} ${groupActive ? "text-white" : "text-gray-500 group-hover:text-white"}`}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </>
+          )}
         </button>
 
-        {reportsOpen && (
+        {reportsOpen && !isCompactSidebar && (
           <div className="mr-3 pr-2 border-r border-[#c9a84c]/20 space-y-0.5">
             {reportsChildren.map((child) => {
               const active =
@@ -978,7 +1145,10 @@ export default function Layout({ children }) {
                 <button
                   key={child.route}
                   type="button"
-                  onClick={() => navigate(child.route)}
+                  onClick={() => {
+                    navigate(child.route);
+                    closeMobileNav();
+                  }}
                   className={
                     "w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-200 text-right " +
                     (active
@@ -999,30 +1169,63 @@ export default function Layout({ children }) {
 
   return (
     <div
-      className="flex h-screen font-sans overflow-hidden"
+      className="flex h-[100dvh] font-sans overflow-hidden"
       dir="rtl"
       style={{ background: "linear-gradient(180deg, #1a1a1a 0%, #1c1800 40%, #1a1a1a 100%)" }}
     >
 
+      {!isLgUp && mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="إغلاق القائمة"
+          className="fixed inset-0 z-30 bg-black/55 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
       {/* ── Sidebar ── */}
       <aside
-        className="flex flex-col py-5 shrink-0 w-60 h-screen overflow-hidden z-10"
-        style={{ background: "linear-gradient(180deg, #1a1a1a 0%, #1c1800 40%, #1a1a1a 100%)" }}
+        className={
+          "flex flex-col py-4 lg:py-5 shrink-0 h-[100dvh] overflow-hidden z-40 transition-[width,transform,opacity] duration-300 ease-out " +
+          (isLgUp
+            ? "relative w-60"
+            : mobileNavOpen
+              ? "fixed inset-y-0 right-0 w-[min(18rem,92vw)] shadow-2xl opacity-100"
+              : "w-0 min-w-0 max-w-0 overflow-hidden p-0 opacity-0 pointer-events-none border-0")
+        }
+        style={
+          !isLgUp && !mobileNavOpen
+            ? undefined
+            : { background: "linear-gradient(180deg, #1a1a1a 0%, #1c1800 40%, #1a1a1a 100%)" }
+        }
+        aria-hidden={!isLgUp && !mobileNavOpen}
       >
 
         {/* Logo */}
-        <div className="flex items-center gap-3 px-5 mb-6 shrink-0">
-          <div className="w-10 h-10 rounded-xl overflow-hidden border-2 border-[#c9a84c]/40 shrink-0">
+        <div
+          className={
+            "flex items-center mb-4 lg:mb-6 shrink-0 " +
+            (isCompactSidebar ? "justify-center px-2" : "gap-3 px-5")
+          }
+        >
+          <button
+            type="button"
+            className="w-10 h-10 rounded-xl overflow-hidden border-2 border-[#c9a84c]/40 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a84c]"
+            onClick={() => !isLgUp && setMobileNavOpen(false)}
+            aria-label="إغلاق القائمة"
+          >
             <img src={assetUrl("judy.png")} className="w-full h-full object-cover" alt="Drivo" />
-          </div>
-          <div>
-            <p className="text-white font-extrabold text-base leading-tight">Drivo</p>
-            <p className="text-[#c9a84c] text-[10px] font-medium">لوحة التحكم</p>
-          </div>
+          </button>
+          {!isCompactSidebar && (
+            <div className="min-w-0">
+              <p className="text-white font-extrabold text-base leading-tight">Drivo</p>
+              <p className="text-[#c9a84c] text-[10px] font-medium">لوحة التحكم</p>
+            </div>
+          )}
         </div>
 
         {/* Nav — scrollable */}
-        <nav className="flex-1 overflow-y-auto px-3 space-y-0.5 min-h-0 scrollbar-hide" style={{scrollbarWidth:"none"}}>
+        <nav className={"flex-1 overflow-y-auto min-h-0 scrollbar-hide " + (isCompactSidebar ? "px-1.5" : "px-3") + " space-y-0.5"} style={{scrollbarWidth:"none"}}>
           {(() => {
             const settingsIndex = navItems.findIndex((item) => item.route === "/settings");
             const beforeSettings = settingsIndex >= 0 ? navItems.slice(0, settingsIndex) : navItems;
@@ -1046,8 +1249,13 @@ export default function Layout({ children }) {
         </nav>
 
         {/* User card — always pinned to bottom */}
-        <div className="px-3 pt-4 mt-2 border-t border-[#c9a84c]/20 space-y-2 shrink-0">
-          <div className="flex items-center gap-3 px-2 py-2 rounded-xl bg-[#c9a84c]/8 border border-[#c9a84c]/15">
+        <div className={"pt-3 lg:pt-4 mt-2 border-t border-[#c9a84c]/20 space-y-2 shrink-0 " + (isCompactSidebar ? "px-1.5" : "px-3")}>
+          <div
+            className={
+              "flex items-center rounded-xl bg-[#c9a84c]/8 border border-[#c9a84c]/15 " +
+              (isCompactSidebar ? "justify-center p-2" : "gap-3 px-2 py-2")
+            }
+          >
             {avatar ? (
               <img src={avatar} alt={firstName} className="w-9 h-9 rounded-full object-cover shrink-0 border-2 border-[#c9a84c]" />
             ) : (
@@ -1055,41 +1263,65 @@ export default function Layout({ children }) {
                 {firstName?.[0] ?? "U"}
               </div>
             )}
-            <div className="overflow-hidden text-right flex-1 min-w-0">
-              <p className="text-white text-xs font-semibold truncate">{firstName} {lastName}</p>
-              <p className="text-gray-500 text-[10px] truncate">{email}</p>
-              <span className="inline-block mt-0.5 text-[9px] bg-[#c9a84c]/15 text-[#c9a84c] px-2 py-0.5 rounded-full border border-[#c9a84c]/20">
-                {roleLabel}
-              </span>
-            </div>
+            {!isCompactSidebar && (
+              <div className="overflow-hidden text-right flex-1 min-w-0">
+                <p className="text-white text-xs font-semibold truncate">{firstName} {lastName}</p>
+                <p className="text-gray-500 text-[10px] truncate">{email}</p>
+                {accountLabel && (
+                  <p className="text-[#E6C76A] text-[10px] truncate mt-0.5" title={accountLabel}>
+                    {accountLabel}
+                  </p>
+                )}
+                <span className="inline-block mt-0.5 text-[9px] bg-[#c9a84c]/15 text-[#c9a84c] px-2 py-0.5 rounded-full border border-[#c9a84c]/20">
+                  {roleLabel}
+                </span>
+              </div>
+            )}
           </div>
-          <button onClick={() => signOut().then(() => navigate("/login"))}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-gray-500 hover:text-red-400 hover:bg-red-400/10 rounded-xl text-xs font-medium transition-all">
+          <button
+            type="button"
+            title="تسجيل الخروج"
+            onClick={() => signOut().then(() => navigate("/login"))}
+            className={
+              "w-full flex items-center text-gray-500 hover:text-red-400 hover:bg-red-400/10 rounded-xl text-xs font-medium transition-all " +
+              (isCompactSidebar ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5")
+            }
+          >
             <LogoutIcon />
-            <span>تسجيل الخروج</span>
+            {!isCompactSidebar && <span>تسجيل الخروج</span>}
           </button>
         </div>
       </aside>
 
       {/* ── Main — panel emerging from sidebar ── */}
-      <main className="relative z-20 flex-1 flex flex-col overflow-hidden min-w-0 rounded-tr-[32px] rounded-br-[32px] bg-white shadow-[0_0_40px_rgba(0,0,0,0.25)]">
+      <main className="relative z-20 flex-1 flex flex-col overflow-hidden min-w-0 w-full bg-white shadow-[0_0_40px_rgba(0,0,0,0.25)] max-lg:rounded-none lg:rounded-tr-[32px] lg:rounded-br-[32px]">
 
         {/* Topbar */}
-        <header className="bg-white border-b border-gray-200/80 px-6 py-3 flex items-center justify-between shrink-0 shadow-sm">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 bg-gray-100 rounded-full px-4 py-2.5 w-64 border border-gray-200 focus-within:border-[#c9a84c]/40 focus-within:ring-2 focus-within:ring-[#c9a84c]/10 transition-all">
+        <header className="bg-white border-b border-gray-200/80 px-3 sm:px-4 lg:px-6 py-2.5 lg:py-3 flex items-center justify-between gap-2 shrink-0 shadow-sm pt-[max(0.5rem,env(safe-area-inset-top))]">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              className="lg:hidden p-2 rounded-xl text-gray-600 hover:bg-gray-100 shrink-0"
+              aria-label="القائمة"
+              onClick={() => setMobileNavOpen((o) => !o)}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <div className="hidden sm:flex items-center gap-2 bg-gray-100 rounded-full px-3 lg:px-4 py-2 flex-1 max-w-md border border-gray-200 focus-within:border-[#c9a84c]/40 focus-within:ring-2 focus-within:ring-[#c9a84c]/10 transition-all min-w-0">
               <SearchIcon />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={searchPlaceholder}
-                className="bg-transparent text-sm outline-none w-full text-right placeholder-gray-400"
+                className="bg-transparent text-sm outline-none w-full text-right placeholder-gray-400 min-w-0"
                 dir="rtl"
               />
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
             {/* Chat */}
             <button onClick={() => setChatOpen(true)}
               className="relative p-2.5 rounded-xl hover:bg-gray-100 transition-colors text-gray-500 hover:text-gray-800">
@@ -1119,8 +1351,14 @@ export default function Layout({ children }) {
             <div className="w-px h-6 bg-gray-200 mx-1" />
 
             {/* User pill */}
-            <button onClick={() => navigate("/settings")}
-              className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-full px-3 py-1.5 hover:bg-gray-100 transition-colors">
+            <button
+              type="button"
+              onClick={() => {
+                navigate("/settings");
+                closeMobileNav();
+              }}
+              className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-full px-2 sm:px-3 py-1.5 hover:bg-gray-100 transition-colors"
+            >
               {avatar ? (
                 <img src={avatar} alt={firstName} className="w-6 h-6 rounded-full object-cover" />
               ) : (
@@ -1133,14 +1371,16 @@ export default function Layout({ children }) {
           </div>
         </header>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-6 bg-[#f0ede8]">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 sm:p-4 lg:p-6 bg-[#f0ede8] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <PageTransition>
             {children}
           </PageTransition>
         </div>
       </main>
 
-      <ChatModal isOpen={chatOpen} onClose={() => setChatOpen(false)} currentUser={user} />
+      {chatOpen ? (
+        <ChatModal isOpen onClose={() => setChatOpen(false)} currentUser={user} />
+      ) : null}
     </div>
   );
 }

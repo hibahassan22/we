@@ -1,7 +1,8 @@
 import { getIdToken } from "./authService.js";
 import { fetchSalesById } from "./salesService.js";
+import { trackedRequestJson } from "../lib/trackedApi.js";
 
-const API_BASE = "https://drivo1.elmoroj.com/api";
+const API_BASE = "/api";
 
 async function authHeaders(json = false) {
   const token = await getIdToken();
@@ -26,11 +27,12 @@ async function parseResponse(res) {
 }
 
 async function requestJson(url, options = {}) {
-  const res = await fetch(url, {
-    ...options,
+  const tracked = await trackedRequestJson(url, options);
+  const res = await fetch(tracked.url, {
+    ...tracked.options,
     headers: {
-      ...(await authHeaders(options.body != null)),
-      ...options.headers,
+      ...(await authHeaders(tracked.options.body != null)),
+      ...tracked.options.headers,
     },
   });
   return parseResponse(res);
@@ -111,19 +113,16 @@ export async function createAccountReplacement({
   return json?.data ?? json;
 }
 
-/** PUT /api/account-replacements/{id} */
+/** PUT /api/account-replacements/{id} — نفس شكل Postman */
 export async function updateAccountReplacement(replacementId, payload) {
   const id = String(replacementId ?? "").trim();
   if (!id) throw new Error("معرّف البديل غير صالح");
-  const body = {};
-  if (payload.account_user_id !== undefined) {
-    body.account_user_id = Number(payload.account_user_id) || payload.account_user_id;
-  }
-  if (payload.replacement_sale_id !== undefined) {
-    body.replacement_sale_id = String(payload.replacement_sale_id ?? "").trim();
-  }
-  if (payload.start_date !== undefined) body.start_date = formatDateTimeForApi(payload.start_date);
-  if (payload.end_date !== undefined) body.end_date = formatDateTimeForApi(payload.end_date);
+  const body = {
+    account_user_id: Number(payload.account_user_id) || payload.account_user_id,
+    replacement_sale_id: String(payload.replacement_sale_id ?? "").trim(),
+    start_date: formatDateTimeForApi(payload.start_date),
+    end_date: formatDateTimeForApi(payload.end_date),
+  };
   const json = await requestJson(`${API_BASE}/account-replacements/${encodeURIComponent(id)}`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -138,6 +137,39 @@ export async function deleteAccountReplacement(replacementId) {
   return requestJson(`${API_BASE}/account-replacements/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+function parseReplacementEndMs(row) {
+  const raw = row?.endDateApi ?? row?.end_date ?? row?.toDate;
+  if (!raw) return 0;
+  const s = String(raw).trim();
+  const d = s.includes("T") ? new Date(s) : new Date(s.replace(" ", "T"));
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+export function isReplacementExpired(row, nowMs = Date.now()) {
+  const endMs = parseReplacementEndMs(row);
+  return endMs > 0 && endMs <= nowMs;
+}
+
+async function purgeExpiredReplacements(rows = []) {
+  const now = Date.now();
+  const active = [];
+  for (const row of rows) {
+    if (isReplacementExpired(row, now)) {
+      const id = row?.id ?? row?.apiId;
+      if (id != null && id !== "") {
+        try {
+          await deleteAccountReplacement(id);
+        } catch {
+          /* ignore */
+        }
+      }
+      continue;
+    }
+    active.push(row);
+  }
+  return active;
 }
 
 function pickReplacementFields(row) {
@@ -195,7 +227,8 @@ export async function fetchReplacementsForAccountMembers(members = []) {
   if (!linkIds.size) return [];
   const all = await fetchAccountReplacements().catch(() => []);
   const filtered = all.filter((row) => linkIds.has(Number(row.account_user_id)));
-  return Promise.all(filtered.map((row) => enrichReplacementRow(row)));
+  const enriched = await Promise.all(filtered.map((row) => enrichReplacementRow(row)));
+  return purgeExpiredReplacements(enriched);
 }
 
 export function mapReplacementToUiRow(row, members = [], salesUsers = []) {

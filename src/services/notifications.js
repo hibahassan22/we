@@ -11,6 +11,8 @@
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
 
+import { trackedFetch } from "../lib/trackedApi.js";
+
 const COL = "notifications";
 const API = "https://drivo1.elmoroj.com/api";
 const BROADCAST_STORAGE_KEY = "drivo_broadcast_notifications";
@@ -178,7 +180,7 @@ export async function saveNotification(data) {
 }
 
 export async function sendDriverNotification(payload) {
-  const res = await fetch(`${API}/send-driver-notification`, {
+  const res = await trackedFetch(`${API}/send-driver-notification`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(payload),
@@ -240,7 +242,15 @@ export function subscribeNotifications(callback) {
 }
 
 /** مزامنة إشعارات النظام (رحلات، مرتجعات، سائقين، عملاء…) للجرس */
-export async function syncBackendNotifications() {
+let lastNotificationSyncAt = 0;
+let knownNotificationKeys = null;
+const NOTIFICATION_SYNC_GAP_MS = 90_000;
+
+export async function syncBackendNotifications({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastNotificationSyncAt < NOTIFICATION_SYNC_GAP_MS) return;
+  lastNotificationSyncAt = now;
+
   try {
     const [general, admin] = await Promise.all([
       fetchGeneralNotifications(),
@@ -258,25 +268,31 @@ export async function syncBackendNotifications() {
 
     if (!systemItems.length) return;
 
-    const existing = await getDocs(collection(db, COL));
-    const keys = new Set(
-      existing.docs.map((d) => {
-        const x = d.data();
-        return `${x.source ?? ""}|${x.backendId ?? ""}|${x.title ?? ""}|${x.body ?? ""}`;
-      })
-    );
+    if (!knownNotificationKeys) {
+      const existing = await getDocs(collection(db, COL));
+      knownNotificationKeys = new Set(
+        existing.docs.map((d) => {
+          const x = d.data();
+          return `${x.source ?? ""}|${x.backendId ?? ""}|${x.title ?? ""}|${x.body ?? ""}`;
+        }),
+      );
+    }
+
+    const keys = knownNotificationKeys;
 
     const writes = systemItems
       .filter((item) => {
         const k = `${item.source}|${item.backendId ?? ""}|${item.title}|${item.body}`;
         return !keys.has(k);
       })
-      .map((item) =>
-        addDoc(collection(db, COL), {
+      .map((item) => {
+        const k = `${item.source}|${item.backendId ?? ""}|${item.title}|${item.body}`;
+        keys.add(k);
+        return addDoc(collection(db, COL), {
           ...item,
           createdAt: serverTimestamp(),
-        })
-      );
+        });
+      });
 
     await Promise.all(writes);
     if (writes.length) {

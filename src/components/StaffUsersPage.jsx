@@ -9,6 +9,7 @@ import { buildRoleOptions, getDefaultRoleId, resolveApiRoleId } from "../lib/rol
 import { validateUserPhone } from "../lib/phoneValidation.js";
 import {
   fetchSalesList,
+  fetchSalesById,
   salesRecordToUser,
   filterSalesUsers,
   createSalesRecord,
@@ -17,6 +18,7 @@ import {
   generateSalesId,
   findSalesByEmail,
   normalizeEmail,
+  extractSalePassword,
 } from "../services/salesService.js";
 import { fetchRoles } from "../services/roleService.js";
 import SalesUserForm from "./users/SalesUserForm.jsx";
@@ -185,8 +187,9 @@ export default function StaffUsersPage() {
       await updateSalesRecord(staffId, {
         name: form.fullName,
         phone: phoneCheck.normalized,
-        email: editUser.email,
+        email: String(form.email ?? "").trim().toLowerCase(),
         role_id: roleId,
+        ...(form.password?.trim() ? { password: form.password.trim() } : {}),
       });
       toast.success("تم تحديث الموظف");
       setEditUser(null);
@@ -214,9 +217,31 @@ export default function StaffUsersPage() {
     }
   };
 
+  const openEditUser = async (userOrSale) => {
+    if (!userOrSale) return;
+    const id = userOrSale.uid ?? userOrSale.id;
+    const base = salesRecordToUser(userOrSale?.salesRecord ?? userOrSale);
+    setEditUser({
+      ...base,
+      password: extractSalePassword(userOrSale) || extractSalePassword(base),
+    });
+
+    if (!id) return;
+    try {
+      const fresh = await fetchSalesById(id);
+      setEditUser((prev) => ({
+        ...(prev ?? base),
+        ...salesRecordToUser(fresh),
+        password: extractSalePassword(fresh) || extractSalePassword(prev) || extractSalePassword(base),
+      }));
+    } catch {
+      /* احتفظ بالبيانات المحلية إن فشل التحميل */
+    }
+  };
+
   const handleViewFromDetails = (sale) => {
     setViewUserId(null);
-    setEditUser(salesRecordToUser(sale));
+    openEditUser(sale);
   };
 
   return (
@@ -329,7 +354,7 @@ export default function StaffUsersPage() {
           loading={loading}
           roles={roleOptions}
           onView={canView ? (user) => setViewUserId(user.uid ?? user.id) : undefined}
-          onEdit={canEdit ? setEditUser : undefined}
+          onEdit={canEdit ? openEditUser : undefined}
           onDelete={canDelete ? setDeleteTarget : undefined}
           canEdit={canEdit}
           canDelete={canDelete}
@@ -366,6 +391,7 @@ export default function StaffUsersPage() {
         isOpen={!!viewUserId}
         onClose={() => setViewUserId(null)}
         userId={viewUserId}
+        initialSale={salesUsers.find((s) => String(s.id) === String(viewUserId)) ?? null}
         roles={roleOptions}
         onEdit={canEdit ? handleViewFromDetails : undefined}
       />

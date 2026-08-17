@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState, useRef } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Eye, EyeOff } from "lucide-react";
 import RoleSelector from "./RoleSelector.jsx";
+import PasswordStrengthMeter, { PasswordStrengthBadge } from "../ui/PasswordStrengthMeter.jsx";
 import { findSalesByEmail, salesRecordToUser } from "../../services/salesService.js";
 import { getDefaultRoleId, resolveApiRoleId, getRoleLabel } from "../../lib/roleUtils.js";
 import {
-  sanitizePhoneInputFiveStart,
+  sanitizeAccountPhoneInput,
   sanitizeUserPhoneInput,
-  validatePhoneTenDigitsFiveStart,
+  validateAccountPhone,
   validateUserPhone,
-  normalizeSaudiPhoneForInputFiveStart,
+  normalizeAccountPhoneForInput,
 } from "../../lib/phoneValidation.js";
 import { enrichUserWithAccount } from "../../services/accountRegistryService.js";
 
@@ -141,10 +142,10 @@ function AccountStepForm({ form, setForm, loading, onSubmit, disabled, phoneInva
               type="tel"
               inputMode="numeric"
               value={form.accountNumber}
-              onChange={(e) => setForm((p) => ({ ...p, accountNumber: sanitizePhoneInputFiveStart(e.target.value) }))}
+              onChange={(e) => setForm((p) => ({ ...p, accountNumber: sanitizeAccountPhoneInput(e.target.value) }))}
               placeholder="501234567"
               dir="ltr"
-              maxLength={10}
+              maxLength={9}
               className={`${inputCls} flex-1 ${phoneInvalid ? "border-red-300 focus:border-red-400" : ""}`}
               required
               disabled={loading}
@@ -185,6 +186,7 @@ export default function AccountWizardForm({
   onCancel,
   onSubmit,
   blockedMemberSaleIds = null,
+  submitError = "",
 }) {
   const fallbackRole = defaultRoleId ?? getDefaultRoleId(roles);
 
@@ -200,6 +202,7 @@ export default function AccountWizardForm({
     password: "",
     role: "",
   });
+  const [showPassword, setShowPassword] = useState(false);
 
   const [selectedEmployee, setSelectedEmployee] = useState(null);
 
@@ -221,7 +224,7 @@ export default function AccountWizardForm({
     if (mode === "account") {
       setAccountForm({
         accountName: initial?.accountName ?? "",
-        accountNumber: normalizeSaudiPhoneForInputFiveStart(initial?.accountNumber ?? ""),
+        accountNumber: normalizeAccountPhoneForInput(initial?.accountNumber ?? ""),
       });
     }
   }, [mode, initial]);
@@ -278,7 +281,7 @@ export default function AccountWizardForm({
   }, [isUser, isLinkingExisting, existingSales, userForm.email]);
 
   const accountPhoneValidation = useMemo(
-    () => validatePhoneTenDigitsFiveStart(accountForm.accountNumber),
+    () => validateAccountPhone(accountForm.accountNumber),
     [accountForm.accountNumber],
   );
   const accountPhoneInvalid = accountForm.accountNumber.length > 0 && !accountPhoneValidation.valid;
@@ -294,13 +297,13 @@ export default function AccountWizardForm({
     accountPhoneValidation.valid;
 
   const canSubmitUser = isLinkingExisting
-    ? !!accountDraft?.accountNumber && !!selectedEmployee
+    ? (!!accountDraft?.apiAccountId || !!accountDraft?.accountNumber) && !!selectedEmployee
     : !emailConflict
       && phoneValidation.valid
       && userForm.password.length >= 8
       && String(userForm.fullName ?? "").trim() !== ""
       && (!rolesReady || roles.length === 0 || !!selectedRoleId)
-      && !!accountDraft?.accountNumber;
+      && (!!accountDraft?.apiAccountId || !!accountDraft?.accountNumber);
 
   const submitAccount = () => {
     if (!canSubmitAccount) return;
@@ -501,18 +504,33 @@ export default function AccountWizardForm({
         {isUser && !isLinkingExisting && (
           <div>
             <label className={labelCls}>كلمة المرور</label>
-            <input
-              type="password"
-              value={userForm.password}
-              onChange={(e) => setUserForm((p) => ({ ...p, password: e.target.value }))}
-              placeholder="8 أحرف على الأقل"
-              dir="ltr"
-              className={`${inputCls} ${passwordInvalid ? "border-red-300 focus:border-red-400" : ""}`}
-              required
-              minLength={8}
-              disabled={loading}
-              autoComplete="new-password"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                value={userForm.password}
+                onChange={(e) => setUserForm((p) => ({ ...p, password: e.target.value }))}
+                placeholder="8 أحرف على الأقل"
+                dir="ltr"
+                className={`${inputCls} pl-24 ${passwordInvalid ? "border-red-300 focus:border-red-400" : ""}`}
+                required
+                minLength={8}
+                disabled={loading}
+                autoComplete="new-password"
+              />
+              <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
+                <PasswordStrengthBadge password={userForm.password} />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="text-gray-400 hover:text-gray-600"
+                  title={showPassword ? "إخفاء" : "إظهار"}
+                  tabIndex={-1}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <PasswordStrengthMeter password={userForm.password} className="mt-1.5" />
           </div>
         )}
 
@@ -554,6 +572,12 @@ export default function AccountWizardForm({
           {isUser && roleInvalid && <p className="text-[11px] text-red-600 text-right mt-1">اختر دوراً من القائمة</p>}
         </div>
       </div>
+
+      {submitError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 text-red-600 text-xs px-3 py-2.5 text-right">
+          {submitError}
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
         {isUser && showAddAnother && (

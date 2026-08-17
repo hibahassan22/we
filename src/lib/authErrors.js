@@ -28,6 +28,14 @@ const API_CODE_MESSAGES = {
   OFFLINE: "لا يوجد اتصال بالإنternet",
   ADMIN_SDK_NOT_CONFIGURED:
     "خادم الإدارة غير مهيأ. ضع ملف serviceAccountKey.json في مجلد server/ وشغّل npm run dev:admin-api",
+  ACCOUNT_SESSION_UNAVAILABLE:
+    "تعذر الاتصال بخادم جلسات الأكونت. شغّل npm run dev:admin-api مع Vite (أو اربط /api/admin بالخادم).",
+  ACCOUNT_SESSION_NO_TOKEN:
+    "لم يُرجع الخادم رمز جلسة — لا يمكن تأمين الأكونت. تواصل مع الدعم الفني.",
+  ACCOUNT_SESSION_ACTIVE:
+    "يوجد مستخدم مسجّل دخوله حالياً على هذا الأكونت. يجب أن يسجّل خروجه أولاً أو انتظار انتهاء جلسته.",
+  ACCOUNT_SESSION_EXPIRED: "انتهت جلسة الأكونت — سجّل الدخول مجدداً",
+  ACCOUNT_SESSION_SUPERSEDED: "تم تسجيل دخول مستخدم آخر على هذا الأكونت",
   SERVER_ERROR: "خطأ في الخادم",
 };
 

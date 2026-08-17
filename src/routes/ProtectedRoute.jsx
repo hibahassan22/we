@@ -28,10 +28,10 @@ function AuthMessageScreen({ title, message, onLogout }) {
  * Admin = وصول كامل. باقي الأدوار = ما يحدده المدير في صفحة الصلاحيات.
  */
 export default function ProtectedRoute({ children }) {
-  const { isLoaded, isSignedIn, profile, logout, access } = useAuthContext();
+  const { isLoaded, isSignedIn, profile, logout, access, permissionsLoading } = useAuthContext();
   const location = useLocation();
 
-  if (!isLoaded) {
+  if (!isLoaded || (isSignedIn && permissionsLoading)) {
     return (
       <div className="fixed inset-0 flex flex-col items-center justify-center bg-[#f5f0e8]" dir="rtl">
         <div className="w-14 h-14 border-4 border-[#c9a84c] border-t-transparent rounded-full animate-spin mb-4" />
@@ -70,7 +70,7 @@ export default function ProtectedRoute({ children }) {
 
   if (!access.canRoute(location.pathname)) {
     const fallback = access.firstRoute();
-    if (location.pathname === fallback) {
+    if (!fallback || !access.canRoute(fallback) || location.pathname === fallback) {
       return (
         <AuthMessageScreen
           title="لا توجد صلاحيات"
@@ -84,4 +84,4 @@ export default function ProtectedRoute({ children }) {
 
   return children;
 }
-
+

@@ -7,13 +7,26 @@ import {
   getMonth,
   getYear,
   subMonths,
-  format,
 } from "date-fns";
 
 const ARABIC_MONTHS = [
   "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
   "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
 ];
+
+/** تواريخ العرض — ميلادي (مثل أندرويد) وليس هجري */
+const CHART_DATE_LOCALE = "ar-SA-u-ca-gregory";
+
+export function formatChartDate(date, options = {}) {
+  if (!date) return "—";
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString(CHART_DATE_LOCALE, {
+    calendar: "gregory",
+    numberingSystem: "latn",
+    ...options,
+  });
+}
 
 /** تاريخ بداية الرحلة */
 export function getTripStartDate(trip) {
@@ -113,7 +126,7 @@ export function buildRollingMonthlyChartData(trips, now = new Date()) {
       const d = getTripStartDate(trip);
       return d && isWithinInterval(d, { start: monthStart, end: monthEnd });
     });
-    const label = format(monthStart, "MMM yy");
+    const label = formatChartDate(monthStart, { month: "short", year: "2-digit" });
 
     return {
       label,
@@ -141,8 +154,8 @@ export function buildWeeklyChartData(trips, rangeStart, rangeEnd) {
       const d = getTripStartDate(trip);
       return d && isWithinInterval(d, interval);
     });
-    const fromLabel = interval.start.toLocaleDateString("ar-SA", { day: "numeric", month: "short" });
-    const toLabel = interval.end.toLocaleDateString("ar-SA", { day: "numeric", month: "short" });
+    const fromLabel = formatChartDate(interval.start, { day: "numeric", month: "short" });
+    const toLabel = formatChartDate(interval.end, { day: "numeric", month: "short" });
 
     return {
       label: `أسبوع ${index + 1}`,
@@ -179,7 +192,7 @@ export function tripListLabel(trip) {
   const to = trip.to ?? "—";
   const start = getTripStartDate(trip);
   const dateStr = start
-    ? start.toLocaleDateString("ar-SA", { day: "numeric", month: "short", year: "numeric" })
+    ? formatChartDate(start, { day: "numeric", month: "short", year: "numeric" })
     : "—";
   return { id, from, to, dateStr };
 }

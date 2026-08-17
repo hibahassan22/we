@@ -6,9 +6,10 @@ import {
   validatePhoneTenDigitsFiveStart,
   normalizeSaudiPhoneForInputFiveStart,
 } from "../../lib/phoneValidation.js";
-import { createBroker, updateBroker, generateBrokerCode } from "../../services/brokerService.js";
+import { createBroker, updateBroker, generateBrokerCode, commissionTypeToForm, commissionTypeToApi } from "../../services/brokerService.js";
 import { fetchAllDrivers } from "../../services/driverSaleChatService.js";
 import { normalizeMediaUrl } from "../../lib/driverMedia.js";
+import { useNationalities } from "../../hooks/useNationalities.js";
 
 const EMPTY_FORM = {
   name: "",
@@ -17,8 +18,8 @@ const EMPTY_FORM = {
   address: "",
   broker_code: "",
   commission: "5",
-  commission_type: "نقدي",
-  nationality: "سعودي",
+  commission_type: "cash",
+  nationality: "",
   identity_number: "",
   driver_id: "",
   notes: "",
@@ -50,7 +51,7 @@ function driverToForm(d) {
     phone: normalizeSaudiPhoneForInputFiveStart(d?.phone || ""),
     email: d?.email || "",
     address: d?.address || "",
-    nationality: d?.nationality || "سعودي",
+    nationality: d?.nationality || "",
     identity_number: getDriverIdentity(d),
     driver_id: d?.id != null ? String(d.id) : "",
     ...driverFinancialFromDriver(d),
@@ -185,14 +186,14 @@ function DriverPhoneSearch({
 }
 
 function CommissionCard({ type, value, onTypeChange, onValueChange, disabled }) {
-  const isCash = type === "نقدي";
+  const isCash = commissionTypeToForm(type) === "cash";
   return (
     <div className="rounded-2xl bg-[#f7f2e8] border border-[#efe6d4] p-4 space-y-3">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-4">
           {[
-            { id: "نقدي", label: "نقدي" },
-            { id: "نسبة مئوية", label: "نسبة مئوية" },
+            { id: "cash", label: "نقدي" },
+            { id: "percent", label: "نسبة مئوية" },
           ].map((opt) => (
             <label key={opt.id} className="flex items-center gap-2 cursor-pointer text-sm text-gray-700">
               <button
@@ -200,13 +201,13 @@ function CommissionCard({ type, value, onTypeChange, onValueChange, disabled }) 
                 disabled={disabled}
                 onClick={() => onTypeChange(opt.id)}
                 className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
-                  type === opt.id ? "border-[#c9a84c]" : "border-gray-300"
+                  commissionTypeToForm(type) === opt.id ? "border-[#c9a84c]" : "border-gray-300"
                 }`}
-                aria-pressed={type === opt.id}
+                aria-pressed={commissionTypeToForm(type) === opt.id}
               >
-                {type === opt.id && <span className="w-2.5 h-2.5 rounded-full bg-[#c9a84c]" />}
+                {commissionTypeToForm(type) === opt.id && <span className="w-2.5 h-2.5 rounded-full bg-[#c9a84c]" />}
               </button>
-              <span className={type === opt.id ? "font-semibold text-gray-800" : ""}>{opt.label}</span>
+              <span className={commissionTypeToForm(type) === opt.id ? "font-semibold text-gray-800" : ""}>{opt.label}</span>
             </label>
           ))}
         </div>
@@ -247,9 +248,10 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
   const [step, setStep] = useState("search");
   const [fromDriver, setFromDriver] = useState(false);
   const [photoPreview, setPhotoPreview] = useState("");
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(isOpen);
 
   const resetAll = useCallback(() => {
-    setForm({ ...EMPTY_FORM, broker_code: generateBrokerCode(), commission_type: "نقدي" });
+    setForm({ ...EMPTY_FORM, broker_code: generateBrokerCode(), commission_type: "cash" });
     setStep("search");
     setFromDriver(false);
     setPhotoPreview("");
@@ -265,8 +267,8 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
         address: brokerData.address || "",
         broker_code: brokerData.broker_code || brokerData.code || "",
         commission: String(brokerData.commission ?? 5),
-        commission_type: brokerData.commission_type || "نقدي",
-        nationality: brokerData.nationality || "سعودي",
+        commission_type: commissionTypeToForm(brokerData.commission_type || "cash"),
+        nationality: brokerData.nationality || "",
         identity_number: brokerData.identity_number || brokerData.national_id || "",
         driver_id: brokerData.driver_id ? String(brokerData.driver_id) : "",
         notes: brokerData.notes || "",
@@ -315,7 +317,7 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
       photo: null,
       broker_code: p.broker_code || generateBrokerCode(),
       commission: p.commission || "5",
-      commission_type: p.commission_type || "نقدي",
+      commission_type: commissionTypeToForm(p.commission_type || "cash"),
     }));
   };
 
@@ -326,7 +328,7 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
     setForm({
       ...EMPTY_FORM,
       broker_code: generateBrokerCode(),
-      commission_type: "نقدي",
+      commission_type: "cash",
       commission: "5",
       phone: digits.startsWith("5") ? digits : "",
     });
@@ -398,7 +400,7 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
         national_id: form.identity_number.trim(),
         identity_number: form.identity_number.trim(),
         commission: Number(form.commission) || 0,
-        commission_type: form.commission_type,
+        commission_type: commissionTypeToApi(form.commission_type),
         bank_name: form.bank_name.trim(),
         account_number: form.account_number.trim(),
         account_holder_name: form.account_owner.trim(),
@@ -495,15 +497,15 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
             <ModalField
               label="رقم الهاتف"
               required
-              hint={phoneInvalid ? phoneValidation.message : "10 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxxx"}
+              hint={phoneInvalid ? phoneValidation.message : "9 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxx"}
             >
               <div className="flex gap-2" dir="ltr">
                 <span className="shrink-0 px-3 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-sm text-gray-600">+966</span>
                 <input
                   value={form.phone}
                   onChange={(e) => setForm((p) => ({ ...p, phone: sanitizePhoneInputFiveStart(e.target.value) }))}
-                  placeholder="5xxxxxxxxx"
-                  maxLength={10}
+                  placeholder="5xxxxxxxx"
+                  maxLength={9}
                   inputMode="numeric"
                   className={`${modalInputClass} ${phoneInvalid ? "border-red-300" : ""}`}
                   disabled={saving}
@@ -520,6 +522,24 @@ export default function BrokerFormModal({ isOpen, onClose, brokerData, onSaved, 
                 disabled={saving}
                 dir="ltr"
               />
+            </ModalField>
+            <ModalField label="الجنسية">
+              <select
+                value={form.nationality}
+                onChange={u("nationality")}
+                className={`${modalInputClass} appearance-none`}
+                disabled={saving || nationalitiesLoading}
+              >
+                <option value="" disabled hidden>
+                  {nationalitiesLoading ? "جاري تحميل الجنسيات..." : "اختر الجنسية"}
+                </option>
+                {form.nationality && !nationalityOptions.includes(form.nationality) && (
+                  <option value={form.nationality}>{form.nationality}</option>
+                )}
+                {nationalityOptions.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
             </ModalField>
           </div>
 

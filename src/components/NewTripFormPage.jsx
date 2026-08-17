@@ -4,8 +4,8 @@ import AppModal, { modalInputClass } from "./ui/AppModal";
 import { fetchSalesList } from "../services/salesService.js";
 import { createTripWithoutDriver } from "../services/tripService.js";
 import { fetchCustomersList } from "../services/customerService.js";
+import { findCurrentSalesRecord, resolveSalesUidForApi } from "../lib/assignmentContext.js";
 import { fetchBrokers } from "../services/brokerService.js";
-import { NATIONALITY_OPTIONS } from "../services/cityService.js";
 import AddClientModal from "./clients/AddClientModal";
 import BrokerFormModal from "./brokers/BrokerFormModal.jsx";
 import { buildTripCreatePayload, mapOperationDays } from "../lib/tripFormUtils.js";
@@ -15,148 +15,11 @@ import {
   normalizeSaudiPhoneForInputFiveStart,
 } from "../lib/phoneValidation.js";
 import { usePermissions } from "../hooks/usePermissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { PERMISSIONS } from "../lib/permissions.js";
 import { useToast } from "../lib/toast";
-
-// ── Map Picker Modal (OpenStreetMap + Leaflet via CDN) ─────────────
-function MapPickerModal({ title, onClose, onConfirm }) {
-  const mapRef = useRef(null);
-  const mapInstanceRef = useRef(null);
-  const markerRef = useRef(null);
-  const [selected, setSelected] = useState(null);
-  const [search, setSearch] = useState("");
-  const [ready, setReady] = useState(false);
-
-  // Load Leaflet CSS + JS from CDN
-  useEffect(() => {
-    // CSS
-    if (!document.getElementById("leaflet-css")) {
-      const link = document.createElement("link");
-      link.id = "leaflet-css";
-      link.rel = "stylesheet";
-      link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-      document.head.appendChild(link);
-    }
-    // JS
-    if (window.L) { setReady(true); return; }
-    if (document.getElementById("leaflet-js")) {
-      document.getElementById("leaflet-js").addEventListener("load", () => setReady(true));
-      return;
-    }
-    const script = document.createElement("script");
-    script.id = "leaflet-js";
-    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    script.onload = () => setReady(true);
-    document.head.appendChild(script);
-  }, []);
-
-  // Init map after Leaflet loads
-  useEffect(() => {
-    if (!ready || !mapRef.current || mapInstanceRef.current) return;
-
-    const L = window.L;
-    const map = L.map(mapRef.current).setView([24.7136, 46.6753], 12);
-
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "© OpenStreetMap",
-    }).addTo(map);
-
-    map.on("click", (e) => {
-      const { lat, lng } = e.latlng;
-      const pos = { lat, lng };
-      setSelected(pos);
-      if (markerRef.current) markerRef.current.remove();
-      markerRef.current = L.marker([lat, lng]).addTo(map);
-    });
-
-    mapInstanceRef.current = map;
-
-    // Fix Leaflet tile size after modal renders
-    setTimeout(() => map.invalidateSize(), 100);
-  }, [ready]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
-        mapInstanceRef.current = null;
-      }
-    };
-  }, []);
-
-  // Search using Nominatim (OpenStreetMap geocoding - free)
-  const handleSearch = async () => {
-    if (!search.trim() || !mapInstanceRef.current) return;
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(search)}&format=json&limit=1`,
-        { headers: { "Accept-Language": "ar" } }
-      );
-      const data = await res.json();
-      if (data.length > 0) {
-        const lat = parseFloat(data[0].lat);
-        const lng = parseFloat(data[0].lon);
-        const pos = { lat, lng };
-        mapInstanceRef.current.setView([lat, lng], 15);
-        setSelected(pos);
-        if (markerRef.current) markerRef.current.remove();
-        markerRef.current = window.L.marker([lat, lng]).addTo(mapInstanceRef.current);
-      }
-    } catch {}
-  };
-
-  return (
-    <AppModal
-      isOpen
-      onClose={onClose}
-      title={title}
-      size="lg"
-      footer={
-        <div>
-          <p className="text-xs text-gray-400 text-center mb-2">اضغط على الخريطة لتحديد الموقع</p>
-          <button
-            onClick={() => selected && onConfirm(selected)}
-            disabled={!selected}
-            className="w-full py-2.5 bg-[#4a4644] text-white text-sm font-semibold rounded-xl hover:bg-black transition-colors disabled:opacity-40"
-          >
-            {selected
-              ? `تأكيد الموقع (${selected.lat.toFixed(4)}, ${selected.lng.toFixed(4)})`
-              : "اختر موقعاً على الخريطة أولاً"}
-          </button>
-        </div>
-      }
-    >
-      <div className="flex gap-2 mb-3">
-        <button
-          onClick={handleSearch}
-          className="px-3 py-2 bg-[#c9a84c] text-white text-xs rounded-xl hover:bg-[#b8973d] transition-colors shrink-0"
-        >
-          بحث
-        </button>
-        <input
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          onKeyDown={e => e.key === "Enter" && handleSearch()}
-          placeholder="ابحث عن موقع... مثال: الرياض"
-          className={`${modalInputClass} flex-1`}
-        />
-      </div>
-      <div className="relative rounded-xl overflow-hidden" style={{ height: "50vh" }}>
-        {!ready && (
-          <div className="absolute inset-0 flex items-center justify-center bg-gray-50 text-gray-400 text-sm gap-2 z-10">
-            <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-            </svg>
-            جاري تحميل الخريطة...
-          </div>
-        )}
-        <div ref={mapRef} className="w-full h-full" />
-      </div>
-    </AppModal>
-  );
-}
+import MapPickerModal, { MapPointButton } from "./ui/MapPickerModal";
+import { useNationalities } from "../hooks/useNationalities.js";
 
 // ── Shared primitives ──────────────────────────────────────────────
 const Pill = ({ label, active, onClick }) => (
@@ -173,8 +36,12 @@ const Field = ({ label, children }) => (
   <div className="space-y-1.5"><label className="block text-xs font-medium text-gray-600 text-right">{label}</label>{children}</div>
 );
 
-const Input = (props) => (
-  <input {...props} className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300" />
+const Input = ({ className = "", disabled, ...props }) => (
+  <input
+    {...props}
+    disabled={disabled}
+    className={`w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300 disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed ${className}`}
+  />
 );
 
 function SaudiPhoneInput({ value, onChange, disabled, invalid, hint }) {
@@ -189,10 +56,10 @@ function SaudiPhoneInput({ value, onChange, disabled, invalid, hint }) {
           inputMode="numeric"
           value={value}
           onChange={(e) => onChange(sanitizePhoneInputFiveStart(e.target.value))}
-          placeholder="5xxxxxxxxx"
-          maxLength={10}
+          placeholder="5xxxxxxxx"
+          maxLength={9}
           disabled={disabled}
-          className={`flex-1 rounded-xl border px-3 py-2.5 text-sm focus:outline-none bg-white text-left placeholder-gray-300 ${
+          className={`flex-1 rounded-xl border px-3 py-2.5 text-sm focus:outline-none bg-white text-left placeholder-gray-300 disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed ${
             invalid ? "border-red-300 focus:border-red-400" : "border-gray-200 focus:border-[#c9a84c]"
           }`}
         />
@@ -210,6 +77,123 @@ function formatCustomerPhone(phone) {
 function formatCustomerOption(c) {
   const name = c.name ?? c.full_name ?? "—";
   return `${name} — ${formatCustomerPhone(c.phone)}`;
+}
+
+/** تحويل أرقام عربية/فارسية لإنجليزية والإبقاء على أرقام إنجليزية فقط */
+function sanitizeEnglishDigits(value) {
+  return String(value ?? "")
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06F0))
+    .replace(/[^\d.]/g, "")
+    .replace(/(\..*)\./g, "$1");
+}
+
+/** قائمة خيارات مع بحث */
+function OptionsSearchSelect({
+  value,
+  onChange,
+  options = [],
+  placeholder = "ابحث...",
+  disabled = false,
+  allowEmpty = true,
+  emptyLabel = "—",
+}) {
+  const containerRef = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const selectedLabel = useMemo(() => {
+    if (value == null || value === "") return "";
+    const hit = options.find((o) => String(o.value) === String(value));
+    return hit?.label ?? String(value);
+  }, [options, value]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => String(o.label).toLowerCase().includes(q));
+  }, [options, query]);
+
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
+  useEffect(() => {
+    const onDoc = (e) => {
+      if (!containerRef.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, []);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => !disabled && setOpen((v) => !v)}
+        className={`w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-right bg-white focus:border-[#c9a84c] focus:outline-none disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed flex items-center justify-between gap-2 ${
+          value ? "text-gray-800" : "text-gray-300"
+        }`}
+      >
+        <svg className="w-4 h-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+        <span className="truncate flex-1 text-right">{selectedLabel || placeholder}</span>
+      </button>
+      {open && !disabled && (
+        <div className="absolute z-40 mt-1 w-full rounded-xl border border-gray-200 bg-white shadow-lg overflow-hidden">
+          <div className="p-2 border-b border-gray-100">
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="ابحث..."
+              className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-right focus:border-[#c9a84c] focus:outline-none"
+            />
+          </div>
+          <ul className="max-h-52 overflow-y-auto py-1">
+            {allowEmpty && (
+              <li>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange("");
+                    setOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-sm text-right text-gray-400 hover:bg-amber-50"
+                >
+                  {emptyLabel}
+                </button>
+              </li>
+            )}
+            {filtered.length === 0 ? (
+              <li className="px-3 py-2 text-xs text-gray-400 text-right">لا توجد نتائج</li>
+            ) : (
+              filtered.map((o) => (
+                <li key={String(o.value)}>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onChange(o.value);
+                      setOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 text-sm text-right hover:bg-amber-50 ${
+                      String(value) === String(o.value) ? "bg-amber-50 text-[#c9a84c] font-medium" : "text-gray-700"
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function CustomerSearchSelect({
@@ -494,12 +478,13 @@ function BrokerSearchSelect({
   );
 }
 
-const Sel = ({ children, value, onChange, placeholder }) => (
+const Sel = ({ children, value, onChange, placeholder, disabled = false }) => (
   <div className="relative">
     <select
       value={value}
       onChange={onChange}
-      className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none"
+      disabled={disabled}
+      className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed"
     >
       {placeholder != null && (
         <option value="" disabled hidden>
@@ -513,11 +498,26 @@ const Sel = ({ children, value, onChange, placeholder }) => (
 );
 
 const Toggle = ({ on, onToggle, label, sub }) => (
-  <div className="flex items-center justify-between py-1">
-    <button onClick={onToggle} className={`w-12 h-6 rounded-full flex items-center px-1 transition-colors ${on ? "bg-[#c9a84c]" : "bg-gray-300"}`}>
-      <div className={`w-4 h-4 bg-white rounded-full shadow transition-transform ${on ? "translate-x-6" : "translate-x-0"}`} />
+  <div className="flex items-center justify-between gap-3 py-1">
+    <button
+      type="button"
+      onClick={onToggle}
+      dir="ltr"
+      aria-pressed={on}
+      className={`relative w-11 h-6 rounded-full shrink-0 p-0.5 overflow-hidden transition-colors ${
+        on ? "bg-[#c9a84c]" : "bg-gray-300"
+      }`}
+    >
+      <span
+        className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform duration-200 ${
+          on ? "translate-x-5" : "translate-x-0"
+        }`}
+      />
     </button>
-    <div className="text-right"><p className="text-xs font-semibold text-gray-700">{label}</p>{sub && <p className="text-[10px] text-gray-400">{sub}</p>}</div>
+    <div className="text-right min-w-0">
+      <p className="text-xs font-semibold text-gray-700">{label}</p>
+      {sub && <p className="text-[10px] text-gray-400">{sub}</p>}
+    </div>
   </div>
 );
 
@@ -548,21 +548,37 @@ function createEmptyStop() {
   };
 }
 
-function MapPointButton({ label, hasCoords, onClick, placeholder = "اختر من الخريطة" }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`w-full rounded-xl border px-3 py-2.5 text-sm text-right flex items-center justify-between transition-colors cursor-pointer ${
-        hasCoords ? "border-[#c9a84c] bg-amber-50 text-gray-800" : "border-gray-200 bg-white text-gray-400 hover:border-[#c9a84c]"
-      }`}
-    >
-      <svg className="w-4 h-4 text-[#c9a84c] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-      </svg>
-      <span className="flex-1 text-right mr-2 truncate text-xs">{label || placeholder}</span>
-    </button>
-  );
+function createEmptyDayRoute() {
+  return {
+    stops: [createEmptyStop()],
+    departureTime: "",
+    returnTime: "",
+  };
+}
+
+function normalizeDayRoute(raw) {
+  if (!raw) return createEmptyDayRoute();
+  if (Array.isArray(raw)) {
+    return {
+      stops: raw.length ? raw : [createEmptyStop()],
+      departureTime: "",
+      returnTime: "",
+    };
+  }
+  return {
+    stops: Array.isArray(raw.stops) && raw.stops.length ? raw.stops : [createEmptyStop()],
+    departureTime: raw.departureTime ?? "",
+    returnTime: raw.returnTime ?? "",
+  };
+}
+
+function cloneDayRoute(day) {
+  const n = normalizeDayRoute(day);
+  return {
+    departureTime: n.departureTime,
+    returnTime: n.returnTime,
+    stops: n.stops.map((s) => ({ ...s })),
+  };
 }
 
 /** تحويل YYYY-MM-DD → dd/mm/yy للعرض */
@@ -654,79 +670,166 @@ function Modal({ title, sub, onClose, children, footer }) {
   );
 }
 
-// ── Modal 1: إضافة استثناء زمني ───────────────────────────────────
-function ExceptionModal({ onClose }) {
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+// ── Modal 1: إضافة استثناء زمني (أيام أسبوع → تواريخ الرحلة) ───────
+function ExceptionModal({ onClose, dateFrom, dateTo, onConfirm }) {
+  const [selectedDays, setSelectedDays] = useState([]);
   const [departTime, setDepartTime] = useState("");
   const [returnTime, setReturnTime] = useState("");
   const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const toggleDay = (id) => {
+    setSelectedDays((prev) => (prev.includes(id) ? prev.filter((d) => d !== id) : [...prev, id]));
+    setError("");
+  };
+
+  const matchedRows = getOperationDayRows(selectedDays, dateFrom, dateTo);
+
+  const handleAdd = () => {
+    if (!dateFrom || !dateTo) {
+      setError("حددي أولاً من تاريخ وإلى تاريخ للرحلة");
+      return;
+    }
+    if (!selectedDays.length) {
+      setError("اختاري يوم واحد على الأقل من أيام الأسبوع");
+      return;
+    }
+    if (!departTime) {
+      setError("حددي وقت الانطلاق للاستثناء");
+      return;
+    }
+    if (!matchedRows.length) {
+      setError("مفيش تواريخ مطابقة للأيام دي داخل فترة الرحلة");
+      return;
+    }
+
+    const exceptions = matchedRows.map((row) => ({
+      exception_date: row.iso,
+      departure_time: departTime,
+      return_time: returnTime || "",
+      notes: note.trim(),
+      _label: row.label,
+      _dayId: Object.keys(DAY_ID_TO_JS).find((k) => DAY_ID_TO_JS[k] === row.date.getDay()),
+    }));
+    onConfirm?.(exceptions);
+    onClose();
+  };
 
   return (
     <Modal
       title="إضافة استثناء زمني"
-      sub="تحديد تواريخ وأوقات مختلفة"
+      sub="اختاري أيام الأسبوع — هنحوّلها لتواريخ داخل فترة الرحلة"
       onClose={onClose}
       footer={
         <button
-          onClick={onClose}
+          type="button"
+          onClick={handleAdd}
           className="w-full bg-[#4a4644] hover:bg-black text-white text-sm font-semibold py-3 rounded-xl transition-colors"
         >
           إضافة الاستثناء
+          {matchedRows.length > 0 ? ` (${matchedRows.length} يوم)` : ""}
         </button>
       }
     >
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="من تاريخ">
-          <DateInput value={dateFrom} onChange={setDateFrom} />
-        </Field>
-        <Field label="إلى تاريخ">
-          <DateInput value={dateTo} onChange={setDateTo} />
-        </Field>
+      {(!dateFrom || !dateTo) && (
+        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 text-right">
+          حددي «من تاريخ» و«إلى تاريخ» في مواعيد الرحلة أولاً
+        </p>
+      )}
+
+      <div className="space-y-1.5">
+        <p className="text-xs font-semibold text-gray-600 text-right">أيام الاستثناء *</p>
+        <div className="flex gap-1.5 flex-wrap justify-end">
+          {DAYS.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => toggleDay(d.id)}
+              className={`flex flex-col items-center justify-center w-11 h-11 rounded-xl text-xs font-bold border transition-all ${
+                selectedDays.includes(d.id)
+                  ? "bg-[#c9a84c] border-[#c9a84c] text-white"
+                  : "bg-white border-gray-200 text-gray-600 hover:border-[#c9a84c]"
+              }`}
+            >
+              <span className="text-sm">{d.short}</span>
+              <span className="text-[9px]">{d.label}</span>
+            </button>
+          ))}
+        </div>
+        {matchedRows.length > 0 && (
+          <ul className="mt-2 space-y-1 max-h-28 overflow-y-auto">
+            {matchedRows.map((row) => (
+              <li key={row.iso} className="text-[11px] text-gray-500 text-right bg-gray-50 rounded-lg px-2.5 py-1.5">
+                {row.label}
+                <span className="text-gray-300 mr-2" dir="ltr">{row.iso}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3">
+        <Field label="وقت الانطلاق *">
+          <TimeInput value={departTime} onChange={setDepartTime} />
+        </Field>
         <Field label="وقت العودة">
           <TimeInput value={returnTime} onChange={setReturnTime} />
-        </Field>
-        <Field label="وقت الانطلاق">
-          <TimeInput value={departTime} onChange={setDepartTime} />
         </Field>
       </div>
 
       <Field label="إضافة ملاحظة">
-        <textarea rows="3" value={note} onChange={e => setNote(e.target.value)}
+        <textarea
+          rows="3"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
           placeholder="ادخل اي ملاحظات اضافية"
-          className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right resize-none placeholder-gray-300" />
+          className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right resize-none placeholder-gray-300"
+        />
       </Field>
+
+      {error && (
+        <p className="text-[11px] text-red-600 text-right font-medium">{error}</p>
+      )}
     </Modal>
   );
 }
 
 // ── Modal 2: نسخ الجدول الزمني ────────────────────────────────────
-function CopyScheduleModal({ onClose }) {
-  const [fromDay, setFromDay] = useState("");
+function CopyScheduleModal({ onClose, dayOptions, onConfirm }) {
+  const [fromDayIdx, setFromDayIdx] = useState(
+    dayOptions.length ? String(dayOptions[0].idx) : "",
+  );
 
   return (
     <Modal
       title="نسخ الجدول الزمني"
-      sub="اختر اليوم الذي تريد نسخ الأوقات منه"
+      sub="اختر اليوم الذي تريد نسخ المسار والأوقات منه"
       onClose={onClose}
       footer={
         <button
-          onClick={onClose}
-          className="w-full bg-[#4a4644] hover:bg-black text-white text-sm font-semibold py-3 rounded-xl transition-colors"
+          type="button"
+          onClick={() => {
+            if (fromDayIdx === "") return;
+            onConfirm(Number(fromDayIdx));
+            onClose();
+          }}
+          disabled={fromDayIdx === ""}
+          className="w-full bg-[#4a4644] hover:bg-black text-white text-sm font-semibold py-3 rounded-xl transition-colors disabled:opacity-40"
         >
           نسخ الجدول
         </button>
       }
     >
       <Field label="اختر اليوم">
-        <Sel value={fromDay} onChange={e => setFromDay(e.target.value)}>
+        <Sel value={fromDayIdx} onChange={(e) => setFromDayIdx(e.target.value)}>
           <option value="" disabled hidden>
             اختر اليوم
           </option>
-          {DAYS.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
+          {dayOptions.map((d) => (
+            <option key={d.idx} value={String(d.idx)}>
+              {d.label}
+            </option>
+          ))}
         </Sel>
       </Field>
     </Modal>
@@ -749,9 +852,10 @@ function AddPassengerModal({
   canAddClient,
   onAddClient,
 }) {
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(true);
   const [customerId, setCustomerId] = useState("");
   const [fullName, setFullName] = useState("");
-  const [nationality, setNationality] = useState("سعودي");
+  const [nationality, setNationality] = useState("");
   const [gender, setGender] = useState("ذكر");
   const [localDays, setLocalDays] = useState(activeDays || []);
   const [departTime, setDepartTime] = useState(defaultDepartTime || "");
@@ -766,7 +870,7 @@ function AddPassengerModal({
     const c = customers.find((x) => String(x.id) === String(id));
     if (c) {
       setFullName(c.name ?? c.full_name ?? "");
-      setNationality(c.nationality ?? "سعودي");
+      setNationality(c.nationality ?? "");
       setGender(
         c.gender === "أنثى" || c.gender === "female"
           ? "أنثى"
@@ -835,24 +939,46 @@ function AddPassengerModal({
         )}
       </Field>
       <Field label="الاسم">
-        <Input placeholder="ادخل الاسم" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+        <Input
+          placeholder="ادخل الاسم"
+          value={fullName}
+          onChange={(e) => setFullName(e.target.value)}
+          disabled={Boolean(customerId)}
+        />
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label="الجنسية">
-          <Sel value={nationality} onChange={(e) => setNationality(e.target.value)}>
-            {NATIONALITY_OPTIONS.map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </Sel>
+          <OptionsSearchSelect
+            value={nationality}
+            onChange={setNationality}
+            disabled={Boolean(customerId) || nationalitiesLoading}
+            placeholder={nationalitiesLoading ? "جاري تحميل الجنسيات..." : "ابحث عن الجنسية..."}
+            emptyLabel="اختر الجنسية"
+            options={[
+              ...(nationality && !nationalityOptions.includes(nationality)
+                ? [{ value: nationality, label: nationality }]
+                : []),
+              ...nationalityOptions.map((n) => ({ value: n, label: n })),
+            ]}
+          />
         </Field>
         <Field label="الجنس">
-          <Sel value={gender} onChange={(e) => setGender(e.target.value)}>
+          <Sel
+            value={gender}
+            onChange={(e) => setGender(e.target.value)}
+            disabled={Boolean(customerId)}
+          >
             <option value="ذكر">ذكر</option>
             <option value="أنثى">أنثى</option>
             <option value="طفل">طفل</option>
           </Sel>
         </Field>
       </div>
+      {customerId && (
+        <p className="text-[11px] text-gray-400 text-right">
+          الاسم والجنسية والجنس من بيانات العميل المختار ولا يمكن تعديلهم هنا
+        </p>
+      )}
 
       <div className="space-y-2">
         <p className="text-xs font-semibold text-gray-600 text-right">أيام التشغيل *</p>
@@ -895,25 +1021,54 @@ function AddPassengerModal({
   );
 }
 
-// ── helpers to generate monthly days ──────────────────────────────
+// ── helpers: أيام التشغيل داخل فترة التاريخ ───────────────────────
 const DAY_NAMES = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const DAY_ID_TO_JS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
-function getActiveDaysInMonth(activeDayIds, dateFrom) {
-  const base = dateFrom ? new Date(dateFrom) : new Date();
-  const year = base.getFullYear();
-  const month = base.getMonth();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const dayIdToJS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+function parseLocalDate(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(String(iso).trim())) return null;
+  const [y, m, d] = String(iso).trim().split("-").map(Number);
+  if (!y || !m || !d) return null;
+  return new Date(y, m - 1, d, 12, 0, 0);
+}
+
+function formatDayRowLabel(date) {
+  const jsDay = date.getDay();
+  return `${DAY_NAMES[jsDay]} ${date.getDate()} ${date.toLocaleString("ar", { month: "long" })} ${date.getFullYear()}`;
+}
+
+/** كل تواريخ الفترة [من → إلى] التي توافق أيام التشغيل المختارة */
+function getOperationDayRows(activeDayIds, dateFrom, dateTo) {
+  const start = parseLocalDate(dateFrom);
+  if (!start) return [];
+  const end = parseLocalDate(dateTo) || start;
+  const from = start <= end ? start : end;
+  const to = start <= end ? end : start;
+
+  const active = Array.isArray(activeDayIds) && activeDayIds.length
+    ? new Set(activeDayIds)
+    : new Set(Object.keys(DAY_ID_TO_JS));
+
   const result = [];
-  for (let d = 1; d <= daysInMonth; d++) {
-    const date = new Date(year, month, d);
-    const jsDay = date.getDay();
-    const dayId = Object.keys(dayIdToJS).find(k => dayIdToJS[k] === jsDay);
-    if (activeDayIds.includes(dayId)) {
-      result.push({ date, label: `${DAY_NAMES[jsDay]} ${d} ${base.toLocaleString("ar", { month: "long" })} ${year}` });
+  const cur = new Date(from);
+  while (cur <= to) {
+    const jsDay = cur.getDay();
+    const dayId = Object.keys(DAY_ID_TO_JS).find((k) => DAY_ID_TO_JS[k] === jsDay);
+    if (dayId && active.has(dayId)) {
+      result.push({
+        date: new Date(cur),
+        iso: `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`,
+        label: formatDayRowLabel(cur),
+      });
     }
+    cur.setDate(cur.getDate() + 1);
   }
   return result;
+}
+
+/** توافق خلفي للاسم القديم */
+function getActiveDaysInMonth(activeDayIds, dateFrom, dateTo) {
+  return getOperationDayRows(activeDayIds, dateFrom, dateTo || dateFrom);
 }
 
 // ── Route fields (shared) ──────────────────────────────────────────
@@ -952,17 +1107,19 @@ function useScheduleSections({
   subType,
   activeDays,
   dateFrom,
+  dateTo,
   useMap,
   sameTime,
   onToggleSameTime,
   onToggleUseMap,
   multiDayRoutes,
-  onDayStopsChange,
+  onDayRouteChange,
   onOpenDayMap,
+  onCopyDayRoute,
+  onClearDayRoute,
 }) {
   const isMulti = routeType === "multi";
   const isBoth  = direction === "both";
-  const isMonthly = subType === "monthly";
 
   if (!isMulti) {
     // single route — route and time are separate sections
@@ -977,36 +1134,114 @@ function useScheduleSections({
     return { routeContent, timeContent, multiContent: null };
   }
 
-  // Multi-route: per-day rows, no separate route/time sections
-  const dayRows = isMonthly
-    ? getActiveDaysInMonth(activeDays, dateFrom)
-    : activeDays.map(id => ({ date: null, label: DAYS.find(d => d.id === id)?.label || id }));
+  // أيام المسار = تواريخ الفترة المختارة ∩ أيام التشغيل
+  const dayRows = getOperationDayRows(activeDays, dateFrom, dateTo);
 
   const multiContent = (
     <div className="space-y-4">
-      <p className="text-xs text-gray-500 text-right">اضغط على نقطة الانطلاق أو الوصول لفتح الخريطة لكل يوم</p>
-      <Toggle on={sameTime} onToggle={onToggleSameTime} label="استخدام نمط موحد لجميع الأيام" sub="نفس التوقيت لكل أيام الأسبوع" />
-      {dayRows.map((row, i) => (
-        <DayRouteRow
-          key={i}
-          label={row.label}
-          isBoth={isBoth}
-          idx={i}
-          stops={multiDayRoutes[i] ?? [createEmptyStop()]}
-          onStopsChange={(stops) => onDayStopsChange(i, stops)}
-          onOpenMap={(stopIdx, type) => onOpenDayMap(i, stopIdx, type)}
-        />
-      ))}
+      {!dateFrom ? (
+        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 text-right">
+          اختاري «من تاريخ» و«إلى تاريخ» وأيام التشغيل أولاً عشان تظهر أيام المسار هنا
+        </p>
+      ) : dayRows.length === 0 ? (
+        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 text-right">
+          مفيش أيام مطابقة بين التاريخ وأيام التشغيل المختارة — عدّلي الفترة أو أيام التشغيل
+        </p>
+      ) : (
+        <p className="text-xs text-gray-500 text-right">
+          {sameTime
+            ? `النمط الموحّد: عبّي اليوم الأول فقط — باقي الأيام (${Math.max(dayRows.length - 1, 0)}) تأخذ نفس المسار والوقت تلقائياً`
+            : `اضغط على نقطة الانطلاق أو الوصول لفتح الخريطة لكل يوم (${dayRows.length} يوم حسب التاريخ)`}
+        </p>
+      )}
+      <Toggle
+        on={sameTime}
+        onToggle={onToggleSameTime}
+        label="استخدام نمط موحد لجميع الأيام"
+        sub="نفس المسار والوقت لكل الأيام — يُؤخذ من اليوم الأول فقط"
+      />
+      {dayRows.map((row, i) => {
+        const day = normalizeDayRoute(multiDayRoutes[i]);
+        const template = normalizeDayRoute(multiDayRoutes[0]);
+        const copyOptions = dayRows
+          .map((r, idx) => ({ idx, label: r.label }))
+          .filter((o) => o.idx < i);
+
+        // نمط موحّد: باقي الأيام ملخص فقط بدون إدخال
+        if (sameTime && i > 0) {
+          const stop = template.stops[0];
+          const place =
+            stop?.fromCity && stop?.toCity
+              ? `${stop.fromCity} ← ${stop.toCity}`
+              : "بعد تعبئة اليوم الأول";
+          return (
+            <div key={row.iso || i} className="border border-dashed border-gray-200 rounded-xl px-4 py-3 bg-gray-50/50">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[11px] text-gray-400 text-left truncate" dir="rtl">
+                  يتبع نمط اليوم الأول — {place}
+                  {template.departureTime ? ` · ${template.departureTime}` : ""}
+                  {template.returnTime ? ` / ${template.returnTime}` : ""}
+                </p>
+                <p className="text-xs font-semibold text-gray-700 shrink-0">{row.label}</p>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <DayRouteRow
+            key={row.iso || i}
+            label={row.label}
+            isBoth={isBoth}
+            stops={sameTime ? template.stops : day.stops}
+            departureTime={sameTime ? template.departureTime : day.departureTime}
+            returnTime={sameTime ? template.returnTime : day.returnTime}
+            showTimes
+            canCopy={!sameTime && i > 0}
+            copyOptions={copyOptions}
+            onStopsChange={(stops) => {
+              if (sameTime) {
+                onDayRouteChange(0, { ...template, stops }, { syncAll: true });
+              } else {
+                onDayRouteChange(i, { ...day, stops });
+              }
+            }}
+            onTimeChange={(patch) => {
+              if (sameTime) {
+                onDayRouteChange(0, { ...template, ...patch }, { syncAll: true });
+              } else {
+                onDayRouteChange(i, { ...day, ...patch });
+              }
+            }}
+            onCopyFromDay={(fromIdx) => onCopyDayRoute(i, fromIdx)}
+            onClearCopy={() => onClearDayRoute(i)}
+            onOpenMap={(stopIdx, type) => onOpenDayMap(sameTime ? 0 : i, stopIdx, type)}
+          />
+        );
+      })}
     </div>
   );
   return { routeContent: null, timeContent: null, multiContent };
 }
 
 // ── Per-day route row ──────────────────────────────────────────────
-function DayRouteRow({ label, isBoth, stops, onStopsChange, onOpenMap }) {
-  const [departTime, setDepartTime] = useState("");
-  const [returnTime, setReturnTime] = useState("");
+function DayRouteRow({
+  label,
+  isBoth,
+  stops,
+  onStopsChange,
+  onOpenMap,
+  departureTime,
+  returnTime,
+  onTimeChange,
+  onClearCopy,
+  showTimes = true,
+  canCopy = false,
+  copyOptions = [],
+  onCopyFromDay,
+}) {
   const [showCopy, setShowCopy] = useState(false);
+  const [hasCopied, setHasCopied] = useState(false);
 
   const addStop = () => onStopsChange([...stops, createEmptyStop()]);
 
@@ -1014,33 +1249,53 @@ function DayRouteRow({ label, isBoth, stops, onStopsChange, onOpenMap }) {
     onStopsChange(stops.map((s, i) => (i === stopIdx ? { ...s, ...patch } : s)));
   };
 
+  const handleCopyConfirm = (fromIdx) => {
+    onCopyFromDay(fromIdx);
+    setHasCopied(true);
+  };
+
+  const handleClearCopy = () => {
+    onClearCopy?.();
+    setHasCopied(false);
+  };
+
   return (
     <div className="border border-gray-100 rounded-xl overflow-hidden">
       <div className="flex items-center justify-between bg-gray-50/70 px-4 py-2.5">
-        <button type="button" onClick={() => setShowCopy(true)} className="text-xs text-white bg-[#c9a84c] hover:bg-[#b8973d] px-3 py-1.5 rounded-lg transition-colors">نسخ من يوم آخر</button>
+        {canCopy ? (
+          <div className="flex items-center gap-2">
+            {hasCopied ? (
+              <button
+                type="button"
+                onClick={handleClearCopy}
+                className="text-xs text-gray-600 bg-white border border-gray-200 hover:border-red-200 hover:text-red-600 px-3 py-1.5 rounded-lg transition-colors"
+              >
+                إلغاء النسخ
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setShowCopy(true)}
+              className="text-xs text-white bg-[#c9a84c] hover:bg-[#b8973d] px-3 py-1.5 rounded-lg transition-colors"
+            >
+              نسخ من يوم آخر
+            </button>
+          </div>
+        ) : (
+          <span />
+        )}
         <p className="text-xs font-semibold text-gray-700">{label}</p>
       </div>
       <div className="p-4 space-y-3">
         {stops.map((stop, si) => (
           <div key={si} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="إحداثيات الانطلاق *">
-                <MapPointButton
-                  label={stop.fromLabel}
-                  hasCoords={!!stop.fromCoords}
-                  onClick={() => onOpenMap(si, "from")}
-                  placeholder="اضغط لفتح الخريطة"
-                />
-              </Field>
-              <Field label="إحداثيات الوصول *">
-                <MapPointButton
-                  label={stop.toLabel}
-                  hasCoords={!!stop.toCoords}
-                  onClick={() => onOpenMap(si, "to")}
-                  placeholder="اضغط لفتح الخريطة"
-                />
-              </Field>
-            </div>
+            {si > 0 ? (
+              <div className="flex items-center gap-3 py-2" role="separator">
+                <div className="flex-1 border-t-2 border-gray-300" />
+                <span className="text-[11px] font-semibold text-gray-500 shrink-0">محطة {si + 1}</span>
+                <div className="flex-1 border-t-2 border-gray-300" />
+              </div>
+            ) : null}
             <div className="grid grid-cols-2 gap-3">
               <Field label="مكان الانطلاق">
                 <Input
@@ -1057,22 +1312,76 @@ function DayRouteRow({ label, isBoth, stops, onStopsChange, onOpenMap }) {
                 />
               </Field>
             </div>
-            {isBoth ? (
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="وقت العودة"><TimeInput value={returnTime} onChange={setReturnTime} /></Field>
-                <Field label="وقت الانطلاق"><TimeInput value={departTime} onChange={setDepartTime} /></Field>
-              </div>
-            ) : (
-              <Field label="وقت الانطلاق"><TimeInput value={departTime} onChange={setDepartTime} /></Field>
-            )}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="إحداثيات الانطلاق *">
+                <MapPointButton
+                  label={stop.fromLabel}
+                  hasCoords={stop.fromCoords}
+                  onClick={() => onOpenMap(si, "from")}
+                  onCoords={(point) => {
+                    const fromLabel = `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+                    updateStop(si, { fromCoords: point, fromLabel });
+                  }}
+                  placeholder="لينك خرائط أو إحداثيات…"
+                />
+              </Field>
+              <Field label="إحداثيات الوصول *">
+                <MapPointButton
+                  label={stop.toLabel}
+                  hasCoords={stop.toCoords}
+                  onClick={() => onOpenMap(si, "to")}
+                  onCoords={(point) => {
+                    const toLabel = `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+                    updateStop(si, { toCoords: point, toLabel });
+                  }}
+                  placeholder="لينك خرائط أو إحداثيات…"
+                />
+              </Field>
+            </div>
           </div>
         ))}
+        {showTimes ? (
+          isBoth ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="وقت العودة">
+                <TimeInput
+                  value={returnTime}
+                  onChange={(v) => onTimeChange({ returnTime: v })}
+                />
+              </Field>
+              <Field label="وقت الانطلاق">
+                <TimeInput
+                  value={departureTime}
+                  onChange={(v) => onTimeChange({ departureTime: v })}
+                />
+              </Field>
+            </div>
+          ) : (
+            <Field label="وقت الانطلاق">
+              <TimeInput
+                value={departureTime}
+                onChange={(v) => onTimeChange({ departureTime: v })}
+              />
+            </Field>
+          )
+        ) : (
+          <p className="text-[11px] text-gray-400 text-right">
+            التوقيت موحّد من اليوم الأول
+            {departureTime ? ` (${departureTime}${returnTime ? ` / ${returnTime}` : ""})` : ""}
+          </p>
+        )}
         <button type="button" onClick={addStop} className="flex items-center gap-1.5 border border-dashed border-gray-300 text-gray-500 text-xs px-3 py-2 rounded-xl hover:border-[#c9a84c] hover:text-[#c9a84c] transition-colors w-full justify-center">
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
           إضافة محطة
         </button>
       </div>
-      {showCopy && <CopyScheduleModal onClose={() => setShowCopy(false)} />}
+      {showCopy && (
+        <CopyScheduleModal
+          onClose={() => setShowCopy(false)}
+          dayOptions={copyOptions}
+          onConfirm={handleCopyConfirm}
+        />
+      )}
     </div>
   );
 }
@@ -1133,14 +1442,14 @@ function PassengerCard({ idx, activeDays, useMap, onToggleUseMap, sameTime, onTo
           </div>
         </div>
 
-        {/* Route */}
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="نقطة الوصول *"><div className="relative"><input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300 text-xs" /><PinIcon /></div></Field>
-          <Field label="نقطة الانطلاق *"><div className="relative"><input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300 text-xs" /><PinIcon /></div></Field>
-        </div>
+        {/* Route — مكان أولاً ثم الإحداثيات */}
         <div className="grid grid-cols-2 gap-3">
           <Field label="مكان الانطلاق"><Input placeholder="ادخل نقطة الانطلاق" /></Field>
           <Field label="مكان الوصول"><Input placeholder="ادخل نقطة الوصول" /></Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="نقطة الانطلاق *"><div className="relative"><input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300 text-xs" /><PinIcon /></div></Field>
+          <Field label="نقطة الوصول *"><div className="relative"><input placeholder="الإحداثيات: 34.2145,2345" className="w-full rounded-xl border border-gray-200 pr-3 pl-9 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right placeholder-gray-300 text-xs" /><PinIcon /></div></Field>
         </div>
 
         {/* Times */}
@@ -1162,7 +1471,14 @@ function PassengerCard({ idx, activeDays, useMap, onToggleUseMap, sameTime, onTo
           </button>
         </div>
       </div>
-      {showException && <ExceptionModal onClose={() => setShowException(false)} />}
+      {showException && (
+        <ExceptionModal
+          dateFrom=""
+          dateTo=""
+          onClose={() => setShowException(false)}
+          onConfirm={() => {}}
+        />
+      )}
     </div>
   );
 }
@@ -1187,11 +1503,13 @@ function PassengerRow({ passenger, idx, onRemove }) {
 // ── Main page ──────────────────────────────────────────────────────
 export default function NewTripFormPage() {
   const navigate = useNavigate();
-  const { can } = usePermissions();
+  const permissions = usePermissions();
+  const { can, canId } = permissions;
   const toast = useToast();
   const canCreate = can(PERMISSIONS.TRIPS_ADS_CREATE) || can(PERMISSIONS.TRIPS_CREATE);
-  const canAddClient = can(PERMISSIONS.CLIENTS_CREATE);
-  const canAddBroker = can(PERMISSIONS.BROKERS_CREATE) || can(PERMISSIONS.DRIVERS_CREATE);
+  const canAddClient = typeof canId === "function" ? canId(API_PERM.ADD_CLIENT) : can(PERMISSIONS.CLIENTS_CREATE);
+  const canAddBroker = typeof canId === "function" ? canId(API_PERM.BROKER_ADD) : false;
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(true);
 
   const [tripCard,    setTripCard]    = useState("subscription");
   const [passengers,  setPassengers]  = useState("single");
@@ -1221,14 +1539,12 @@ export default function NewTripFormPage() {
   const [departureTime, setDepartureTime] = useState("07:00");
   const [returnTime,    setReturnTime]    = useState("");
   const [showScheduleException, setShowScheduleException] = useState(false);
-  const [transferMethod, setTransferMethod] = useState("نقدي");
-  const [bankName,       setBankName]       = useState("");
-  const [accountNumber,  setAccountNumber]  = useState("");
+  const [tripExceptions, setTripExceptions] = useState([]);
   const [ourCommission,  setOurCommission]  = useState("");
   const [commissionManual, setCommissionManual] = useState(false);
   const [driverNat,   setDriverNat]   = useState("");
   const [driverGender,setDriverGender]= useState("");
-  const [carSize,     setCarSize]     = useState("large");
+  const [carSize,     setCarSize]     = useState("small");
   const [price,       setPrice]       = useState("");
   const [notes,       setNotes]       = useState("");
 
@@ -1239,20 +1555,21 @@ export default function NewTripFormPage() {
   };
 
   const handlePriceChange = (e) => {
-    const next = e.target.value;
+    const next = sanitizeEnglishDigits(e.target.value);
     setPrice(next);
     if (!commissionManual) setOurCommission(calcCommission15(next));
   };
 
   const handleCommissionChange = (e) => {
     setCommissionManual(true);
-    setOurCommission(e.target.value);
+    setOurCommission(sanitizeEnglishDigits(e.target.value));
   };
 
-  // ── Sales ──────────────────────────────────────────────────────
+  // ── Sales — الشخص الحالي فقط (منشئ الرحلة) ───────────────────
   const [salesList,   setSalesList]   = useState([]);
   const [selectedSales, setSelectedSales] = useState([]);
-  const toggleSale = (id) => setSelectedSales(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
+  const [currentSaleRecord, setCurrentSaleRecord] = useState(null);
+  const salesSectionRef = useRef(null);
 
   // ── Broker (optional) ──────────────────────────────────────────
   const [brokers, setBrokers] = useState([]);
@@ -1262,8 +1579,21 @@ export default function NewTripFormPage() {
 
   useEffect(() => {
     fetchSalesList()
-      .then(setSalesList)
-      .catch(() => setSalesList([]));
+      .then((list) => {
+        setSalesList(list);
+        const current = findCurrentSalesRecord(list);
+        setCurrentSaleRecord(current ?? null);
+        if (current?.id != null && current.id !== "") {
+          setSelectedSales([current.id]);
+        } else {
+          setSelectedSales([]);
+        }
+      })
+      .catch(() => {
+        setSalesList([]);
+        setCurrentSaleRecord(null);
+        setSelectedSales([]);
+      });
     fetchCustomersList()
       .then((list) => {
         setCustomers(list);
@@ -1333,8 +1663,61 @@ export default function NewTripFormPage() {
   const [toLabel,    setToLabel]    = useState("");
   const [multiDayRoutes, setMultiDayRoutes] = useState({});
 
-  const handleDayStopsChange = useCallback((dayIdx, stops) => {
-    setMultiDayRoutes((prev) => ({ ...prev, [dayIdx]: stops }));
+  const handleDayRouteChange = useCallback((dayIdx, dayRoute, opts = {}) => {
+    const next = normalizeDayRoute(dayRoute);
+    setMultiDayRoutes((prev) => {
+      const updated = { ...prev, [dayIdx]: next };
+      if (opts.syncAll || (sameTime && dayIdx === 0)) {
+        const dayCount = Object.keys(prev).length;
+        // انسخ القالب لكل الأيام المعروفة + يوم واحد على الأقل
+        const maxIdx = Math.max(dayCount - 1, dayIdx, 0);
+        for (let i = 0; i <= maxIdx; i += 1) {
+          if (i === dayIdx) continue;
+          if (prev[i] != null || opts.syncAll) {
+            updated[i] = cloneDayRoute(next);
+          }
+        }
+      }
+      return updated;
+    });
+  }, [sameTime]);
+
+  const handleCopyDayRoute = useCallback((toIdx, fromIdx) => {
+    setMultiDayRoutes((prev) => {
+      const source = cloneDayRoute(prev[fromIdx] ?? createEmptyDayRoute());
+      return { ...prev, [toIdx]: source };
+    });
+  }, []);
+
+  const handleClearDayRoute = useCallback((dayIdx) => {
+    setMultiDayRoutes((prev) => ({
+      ...prev,
+      [dayIdx]: createEmptyDayRoute(),
+    }));
+  }, []);
+
+  const handleToggleSameTime = useCallback(() => {
+    setSameTime((prev) => {
+      const next = !prev;
+      if (next) {
+        setMultiDayRoutes((routes) => {
+          const template = cloneDayRoute(routes[0] ?? createEmptyDayRoute());
+          const updated = { ...routes, 0: template };
+          const keys = new Set([
+            ...Object.keys(routes).map(Number),
+            ...Array.from({ length: 14 }, (_, i) => i),
+          ]);
+          keys.forEach((idx) => {
+            if (idx === 0) return;
+            if (routes[idx] != null) {
+              updated[idx] = cloneDayRoute(template);
+            }
+          });
+          return updated;
+        });
+      }
+      return next;
+    });
   }, []);
 
   const openDayMap = useCallback((dayIdx, stopIdx, type) => {
@@ -1348,14 +1731,26 @@ export default function NewTripFormPage() {
     if (mapTarget.scope === "day") {
       const { dayIdx, stopIdx, type } = mapTarget;
       setMultiDayRoutes((prev) => {
-        const dayStops = [...(prev[dayIdx] ?? [createEmptyStop()])];
+        const day = normalizeDayRoute(prev[dayIdx]);
+        const dayStops = [...day.stops];
         while (dayStops.length <= stopIdx) dayStops.push(createEmptyStop());
         const patch =
           type === "from"
             ? { fromCoords: coords, fromLabel: label }
             : { toCoords: coords, toLabel: label };
         dayStops[stopIdx] = { ...dayStops[stopIdx], ...patch };
-        return { ...prev, [dayIdx]: dayStops };
+        const nextDay = { ...day, stops: dayStops };
+        const updated = { ...prev, [dayIdx]: nextDay };
+        // نمط موحّد: انسخ اليوم الأول لباقي الأيام بعد اختيار الخريطة
+        if (sameTime && dayIdx === 0) {
+          const template = cloneDayRoute(nextDay);
+          Object.keys(prev).forEach((key) => {
+            const idx = Number(key);
+            if (idx === 0) return;
+            updated[idx] = cloneDayRoute(template);
+          });
+        }
+        return updated;
       });
     } else if (mapTarget === "from") {
       setFromCoords(coords);
@@ -1382,6 +1777,28 @@ export default function NewTripFormPage() {
       setSubmitError("اختر العميل (الراكب الأساسي) من القائمة");
       return;
     }
+    if (!selectedSales.length) {
+      setSubmitError("تعذر تحديد مسؤول المبيعات الحالي — سجّلي الخروج وادخلي تاني");
+      salesSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    // sales_ids إجباري زي Postman: ["abc4565s"] أو Firebase uid
+    const salesIdsForApi = [
+      ...new Set(
+        selectedSales
+          .map((id) => {
+            const record = salesList.find((s) => String(s.id) === String(id));
+            const fromUid = resolveSalesUidForApi(salesList, id);
+            return String(record?.id ?? fromUid ?? id ?? "").trim();
+          })
+          .filter(Boolean),
+      ),
+    ];
+    if (!salesIdsForApi.length) {
+      setSubmitError("sales_ids مطلوب — اختر سيلز واحد على الأقل من مسؤولي المبيعات");
+      salesSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
     if (passengers === "group") {
       const extraIds = additionalPassengers.map((p) => String(p.customerId));
       if (extraIds.includes(String(customerId))) {
@@ -1394,21 +1811,49 @@ export default function NewTripFormPage() {
       }
     }
     if (!phoneValidation.valid) {
-      setSubmitError(phoneValidation.message || "أدخل رقم هاتف سعودي صحيح (10 أرقام)");
+      setSubmitError(phoneValidation.message || "أدخل رقم هاتف سعودي صحيح (9 أرقام)");
+      return;
+    }
+    const priceNum = Number(sanitizeEnglishDigits(price));
+    if (price !== "" && (!Number.isFinite(priceNum) || priceNum < 5)) {
+      setSubmitError("السعر المقترح يجب أن يكون بالأرقام الإنجليزية ومن 5 فأكثر");
       return;
     }
     if (routeType === "multi") {
-      const dayCount = subType === "monthly"
-        ? getActiveDaysInMonth(activeDays, dateFrom).length
-        : activeDays.length;
-      for (let i = 0; i < dayCount; i++) {
-        const stop = multiDayRoutes[i]?.[0];
+      const dayCount = getOperationDayRows(activeDays, dateFrom, dateTo).length;
+      // نمط موحّد: يكفي تعبئة اليوم الأول فقط
+      const daysToValidate = sameTime ? [0] : Array.from({ length: dayCount }, (_, i) => i);
+
+      if (!dateFrom || dayCount === 0) {
+        setSubmitError("اختاري من تاريخ وإلى تاريخ وأيام التشغيل بحيث يظهر يوم واحد على الأقل");
+        return;
+      }
+
+      for (const i of daysToValidate) {
+        const day = normalizeDayRoute(multiDayRoutes[i]);
+        const stop = day.stops[0];
         if (!stop?.fromCoords || !stop?.toCoords) {
-          setSubmitError("حدد نقطة الانطلاق والوصول من الخريطة لكل يوم");
+          setSubmitError(sameTime
+            ? "حدد نقطة الانطلاق والوصول من الخريطة في اليوم الأول"
+            : "حدد نقطة الانطلاق والوصول من الخريطة لكل يوم");
           return;
         }
         if (!stop.fromCity?.trim() || !stop.toCity?.trim()) {
-          setSubmitError("أدخل مكان الانطلاق والوصول لكل يوم");
+          setSubmitError(sameTime
+            ? "أدخل مكان الانطلاق والوصول في اليوم الأول"
+            : "أدخل مكان الانطلاق والوصول لكل يوم");
+          return;
+        }
+        if (!day.departureTime) {
+          setSubmitError(sameTime
+            ? "حدد وقت الانطلاق في اليوم الأول"
+            : "حدد وقت الانطلاق لكل يوم");
+          return;
+        }
+        if (direction === "both" && !day.returnTime) {
+          setSubmitError(sameTime
+            ? "حدد وقت العودة في اليوم الأول"
+            : "حدد وقت العودة لكل يوم");
           return;
         }
       }
@@ -1426,7 +1871,22 @@ export default function NewTripFormPage() {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const firstMultiStop = multiDayRoutes[0]?.[0];
+      const dayCount = getOperationDayRows(activeDays, dateFrom, dateTo).length;
+      const firstDay = normalizeDayRoute(multiDayRoutes[0]);
+      const firstMultiStop = firstDay.stops[0];
+      const unifiedDepart = firstDay.departureTime || departureTime;
+      const unifiedReturn = firstDay.returnTime || returnTime;
+
+      // عند النمط الموحّد: انسخ مسار اليوم الأول لكل الأيام قبل الإرسال
+      let routesForPayload = multiDayRoutes;
+      if (routeType === "multi" && sameTime) {
+        const template = cloneDayRoute(firstDay);
+        routesForPayload = {};
+        for (let i = 0; i < dayCount; i += 1) {
+          routesForPayload[i] = cloneDayRoute(template);
+        }
+      }
+
       const payload = buildTripCreatePayload({
         passengers,
         routeType,
@@ -1434,8 +1894,9 @@ export default function NewTripFormPage() {
         subType,
         activeDays,
         dateFrom,
-        departureTime,
-        returnTime,
+        dateTo,
+        departureTime: routeType === "multi" ? unifiedDepart : departureTime,
+        returnTime: routeType === "multi" ? unifiedReturn : returnTime,
         riderCount,
         price,
         notes,
@@ -1443,8 +1904,9 @@ export default function NewTripFormPage() {
         toCity: routeType === "multi" ? (firstMultiStop?.toCity || toCity) : toCity,
         fromCoords: routeType === "multi" ? firstMultiStop?.fromCoords : fromCoords,
         toCoords: routeType === "multi" ? firstMultiStop?.toCoords : toCoords,
-        multiDayRoutes: routeType === "multi" ? multiDayRoutes : undefined,
-        selectedSales,
+        multiDayRoutes: routeType === "multi" ? routesForPayload : undefined,
+        tripDaysCount: routeType === "multi" ? dayCount : undefined,
+        selectedSales: salesIdsForApi,
         carSize,
         customerId,
         clientName,
@@ -1453,12 +1915,15 @@ export default function NewTripFormPage() {
         clientGender,
         driverGender,
         driverNat,
-        transferMethod,
-        bankName,
-        accountNumber,
         ourCommission,
         brokerId,
         extraPassengers: additionalPassengers,
+        tripExceptions: tripExceptions.map(({ exception_date, departure_time, return_time, notes }) => ({
+          exception_date,
+          departure_time,
+          return_time: return_time || "",
+          notes: notes || "",
+        })),
       });
 
       await createTripWithoutDriver(payload);
@@ -1478,13 +1943,15 @@ export default function NewTripFormPage() {
   ];
 
   const { multiContent } = useScheduleSections({
-    passengers, routeType, direction, subType, activeDays, dateFrom,
+    passengers, routeType, direction, subType, activeDays, dateFrom, dateTo,
     useMap, sameTime,
     onToggleUseMap: () => setUseMap(v => !v),
-    onToggleSameTime: () => setSameTime(v => !v),
+    onToggleSameTime: handleToggleSameTime,
     multiDayRoutes,
-    onDayStopsChange: handleDayStopsChange,
+    onDayRouteChange: handleDayRouteChange,
     onOpenDayMap: openDayMap,
+    onCopyDayRoute: handleCopyDayRoute,
+    onClearDayRoute: handleClearDayRoute,
   });
 
   const isMultiRoute = routeType === "multi";
@@ -1562,6 +2029,40 @@ export default function NewTripFormPage() {
         </div>
       </Section>
 
+      {/* مسؤول المبيعات — منشئ الرحلة فقط */}
+      <div ref={salesSectionRef}>
+        <Section
+          title="مسؤول المبيعات *"
+          sub="يُسجَّل تلقائياً باسم من ينشئ الرحلة"
+          icon={<svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2h5M12 12a4 4 0 100-8 4 4 0 000 8z" /></svg>}
+        >
+          <div className="space-y-2">
+            {salesList.length === 0 && !currentSaleRecord && (
+              <p className="text-xs text-gray-400 text-center py-2">جاري التحميل...</p>
+            )}
+            {currentSaleRecord ? (
+              <div className="w-full flex items-center justify-between px-4 py-3 rounded-xl border border-[#c9a84c] bg-amber-50 ring-1 ring-[#c9a84c] text-right">
+                <div className="w-5 h-5 rounded-full border-2 border-[#c9a84c] bg-[#c9a84c] flex items-center justify-center shrink-0">
+                  <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
+                </div>
+                <div className="flex-1 px-3 text-right">
+                  <p className="text-sm font-medium text-gray-800">{currentSaleRecord.name}</p>
+                  <p className="text-xs text-gray-400" dir="ltr">{currentSaleRecord.phone}</p>
+                  <p className="text-[10px] text-[#9C6402] mt-0.5">منشئ الرحلة — مسجّل تلقائياً</p>
+                </div>
+                <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 bg-[#c9a84c] text-white">
+                  {currentSaleRecord.name?.charAt(0)}
+                </div>
+              </div>
+            ) : salesList.length > 0 ? (
+              <p className="text-[11px] text-red-600 text-right font-medium">
+                تعذر تحديد حسابك ضمن مسؤولي المبيعات — سجّلي الخروج وادخلي تاني
+              </p>
+            ) : null}
+          </div>
+        </Section>
+      </div>
+
       {/* مواعيد الرحلة */}
       <Section title="مواعيد الرحلة" sub="اختر الفترة والأيام لتحديد جدول الرحلة"
         icon={<svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>}>
@@ -1582,19 +2083,53 @@ export default function NewTripFormPage() {
               <TimeInput value={returnTime} onChange={setReturnTime} />
             </Field>
           </div>
-          <div className="flex items-center justify-between pt-1">
-            <button
-              type="button"
-              onClick={() => setShowScheduleException(true)}
-              className="flex items-center gap-1.5 border border-[#c9a84c] text-[#c9a84c] text-xs px-3 py-1.5 rounded-lg hover:bg-amber-50 transition-colors"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
-              إضافة استثناء
-            </button>
-            <div className="text-right">
-              <p className="text-xs font-semibold text-gray-700">استثناء الجدول الزمني</p>
-              <p className="text-[10px] text-gray-400">تحديد تواريخ وأوقات مختلفة</p>
+          <div className="pt-1 space-y-2">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setShowScheduleException(true)}
+                className="flex items-center gap-1.5 border border-[#c9a84c] text-[#c9a84c] text-xs px-3 py-1.5 rounded-lg hover:bg-amber-50 transition-colors"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+                إضافة استثناء
+              </button>
+              <div className="text-right">
+                <p className="text-xs font-semibold text-gray-700">استثناء الجدول الزمني</p>
+                <p className="text-[10px] text-gray-400">اختاري أيام الأسبوع — تتحول لتواريخ الرحلة</p>
+              </div>
             </div>
+            {tripExceptions.length > 0 && (
+              <ul className="space-y-1.5">
+                {tripExceptions.map((ex, idx) => (
+                  <li
+                    key={`${ex.exception_date}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/60 px-3 py-2 text-right"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setTripExceptions((prev) => prev.filter((_, i) => i !== idx))}
+                      className="text-[10px] text-red-500 hover:underline shrink-0"
+                    >
+                      حذف
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-gray-800 truncate">
+                        {ex._label || ex.exception_date}
+                      </p>
+                      <p className="text-[10px] text-gray-500" dir="ltr">
+                        {ex.departure_time}
+                        {ex.return_time ? ` → ${ex.return_time}` : ""}
+                        {" · "}
+                        {ex.exception_date}
+                      </p>
+                      {ex.notes ? (
+                        <p className="text-[10px] text-gray-400 mt-0.5 truncate">{ex.notes}</p>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       </Section>
@@ -1615,10 +2150,28 @@ export default function NewTripFormPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="إحداثيات الانطلاق *">
-                <MapPointButton label={fromLabel} hasCoords={!!fromCoords} onClick={() => setMapTarget("from")} />
+                <MapPointButton
+                  label={fromLabel}
+                  hasCoords={fromCoords}
+                  onClick={() => setMapTarget("from")}
+                  onCoords={(point) => {
+                    setFromCoords(point);
+                    setFromLabel(`${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+                  }}
+                  placeholder="لينك خرائط أو إحداثيات…"
+                />
               </Field>
               <Field label="إحداثيات الوصول *">
-                <MapPointButton label={toLabel} hasCoords={!!toCoords} onClick={() => setMapTarget("to")} />
+                <MapPointButton
+                  label={toLabel}
+                  hasCoords={toCoords}
+                  onClick={() => setMapTarget("to")}
+                  onCoords={(point) => {
+                    setToCoords(point);
+                    setToLabel(`${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+                  }}
+                  placeholder="لينك خرائط أو إحداثيات…"
+                />
               </Field>
             </div>
           </div>
@@ -1730,40 +2283,68 @@ export default function NewTripFormPage() {
                 <SaudiPhoneInput
                   value={clientPhone}
                   onChange={setClientPhone}
+                  disabled={Boolean(customerId)}
                   invalid={phoneInvalid}
                   hint={
-                    phoneInvalid
-                      ? phoneValidation.message
-                      : clientPhone.length > 0
-                        ? "10 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxxx"
-                        : "كود السعودية +966 — 10 أرقام تبدأ بـ 5"
+                    customerId
+                      ? "من بيانات العميل المختار"
+                      : phoneInvalid
+                        ? phoneValidation.message
+                        : clientPhone.length > 0
+                          ? "9 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxx"
+                          : "كود السعودية +966 — 9 أرقام تبدأ بـ 5"
                   }
                 />
               </Field>
-              <Field label="الاسم"><Input placeholder="ادخل الاسم" value={clientName} onChange={e => setClientName(e.target.value)} /></Field>
+              <Field label="الاسم">
+                <Input
+                  placeholder="ادخل الاسم"
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  disabled={Boolean(customerId)}
+                />
+              </Field>
             </div>
             <Field label="الجنسية">
-              <Sel value={nationality} onChange={(e) => setNationality(e.target.value)} placeholder="اختر الجنسية">
-                {NATIONALITY_OPTIONS.map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </Sel>
+              <OptionsSearchSelect
+                value={nationality}
+                onChange={setNationality}
+                placeholder={nationalitiesLoading ? "جاري تحميل الجنسيات..." : "ابحث عن الجنسية..."}
+                disabled={Boolean(customerId) || nationalitiesLoading}
+                emptyLabel="اختر الجنسية"
+                options={[
+                  ...(nationality && !nationalityOptions.includes(nationality)
+                    ? [{ value: nationality, label: nationality }]
+                    : []),
+                  ...nationalityOptions.map((n) => ({ value: n, label: n })),
+                ]}
+              />
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="جنس العميل">
-                <Sel value={clientGender} onChange={e => setClientGender(e.target.value)} placeholder="اختر الجنس">
+                <Sel
+                  value={clientGender}
+                  onChange={(e) => setClientGender(e.target.value)}
+                  placeholder="اختر الجنس"
+                  disabled={Boolean(customerId)}
+                >
                   <option value="ذكر">ذكر</option>
                   <option value="أنثى">أنثى</option>
                   <option value="طفل">طفل</option>
                 </Sel>
               </Field>
               <Field label="تصنيف العميل">
-                <Sel value={clientType} onChange={e => setClientType(e.target.value)} placeholder="اختر التصنيف">
+                <Sel value={clientType} onChange={(e) => setClientType(e.target.value)} placeholder="اختر التصنيف">
                   <option value="موظف">موظف</option>
                   <option value="طالب">طالب</option>
                 </Sel>
               </Field>
             </div>
+            {customerId && (
+              <p className="text-[11px] text-gray-400 text-right">
+                الاسم والهاتف والجنسية والجنس من بيانات العميل المختار ولا يمكن تعديلهم هنا
+              </p>
+            )}
           </div>
         </Section>
       )}
@@ -1774,78 +2355,69 @@ export default function NewTripFormPage() {
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <Field label="نوع جنس السائق المطلوب (اختياري)">
-              <Sel value={driverGender} onChange={e => setDriverGender(e.target.value)} placeholder="اختر الجنس">
-                <option value="ذكر">ذكر</option>
-                <option value="أنثى">أنثى</option>
-              </Sel>
+              <OptionsSearchSelect
+                value={driverGender}
+                onChange={setDriverGender}
+                placeholder="اختر الجنس"
+                emptyLabel="اختر الجنس"
+                options={[
+                  { value: "ذكر", label: "ذكر" },
+                  { value: "أنثى", label: "أنثى" },
+                  { value: "غير محدد", label: "غير محدد" },
+                ]}
+              />
             </Field>
             <Field label="جنسية السائق المقترحة (اختياري)">
-              <Sel value={driverNat} onChange={e => setDriverNat(e.target.value)} placeholder="اختر الجنسية">
-                <option value="سعودي">سعودي</option>
-                <option value="غير سعودي">غير سعودي</option>
-              </Sel>
+              <OptionsSearchSelect
+                value={driverNat}
+                onChange={setDriverNat}
+                placeholder={nationalitiesLoading ? "جاري تحميل الجنسيات..." : "ابحث عن الجنسية..."}
+                disabled={nationalitiesLoading}
+                emptyLabel="اختر الجنسية"
+                options={[
+                  ...(driverNat && !nationalityOptions.includes(driverNat)
+                    ? [{ value: driverNat, label: driverNat }]
+                    : []),
+                  ...nationalityOptions.map((n) => ({ value: n, label: n })),
+                ]}
+              />
             </Field>
           </div>
           <Field label="حجم السيارة المطلوب">
             <div className="grid grid-cols-3 gap-2">
-              {[{ id: "large", label: "كبيرة (7+ ركاب)" }, { id: "medium", label: "متوسطة (5-6 ركاب)" }, { id: "small", label: "صغيرة (4 ركاب)" }].map(c => (
-                <button key={c.id} onClick={() => setCarSize(c.id)} className={`py-2.5 rounded-xl text-xs font-medium border transition-all ${carSize === c.id ? "border-[#c9a84c] bg-amber-50 text-[#c9a84c]" : "border-gray-200 bg-white text-gray-600 hover:border-[#c9a84c]"}`}>{c.label}</button>
+              {[
+                { id: "small", label: "صغيرة (4 ركاب)" },
+                { id: "medium", label: "متوسطة (5-6 ركاب)" },
+                { id: "large", label: "كبيرة (7+ ركاب)" },
+              ].map((c) => (
+                <button key={c.id} type="button" onClick={() => setCarSize(c.id)} className={`py-2.5 rounded-xl text-xs font-medium border transition-all ${carSize === c.id ? "border-[#c9a84c] bg-amber-50 text-[#c9a84c]" : "border-gray-200 bg-white text-gray-600 hover:border-[#c9a84c]"}`}>{c.label}</button>
               ))}
             </div>
           </Field>
           <Field label="السعر المقترح للرحلة">
-            <Input placeholder="ادخل السعر" value={price} onChange={handlePriceChange} type="number" min="0" />
+            <Input
+              placeholder="ادخل السعر (من 5 فأكثر)"
+              value={price}
+              onChange={handlePriceChange}
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              className="text-left"
+            />
+            <p className="text-[11px] text-gray-400 text-right mt-1">أرقام إنجليزية فقط — الحد الأدنى 5</p>
           </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="طريقة التحويل">
-              <Sel value={transferMethod} onChange={(e) => setTransferMethod(e.target.value)}>
-                <option value="نقدي">نقدي</option>
-                <option value="تحويل بنكي">تحويل بنكي</option>
-              </Sel>
-            </Field>
-            <Field label="عمولتنا (15%)">
-              <Input placeholder="تُحسب تلقائياً" value={ourCommission} onChange={handleCommissionChange} type="number" min="0" />
-            </Field>
-          </div>
-          {transferMethod === "تحويل بنكي" && (
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="اسم البنك"><Input value={bankName} onChange={(e) => setBankName(e.target.value)} /></Field>
-              <Field label="رقم الحساب"><Input value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} dir="ltr" /></Field>
-            </div>
-          )}
+          <Field label="عمولتنا (15%)">
+            <Input
+              placeholder="تُحسب تلقائياً"
+              value={ourCommission}
+              onChange={handleCommissionChange}
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              className="text-left"
+            />
+          </Field>
           <Field label="ملحوظات الرحلة"><textarea rows="3" placeholder="ادخل اي ملاحظات اضافية" value={notes} onChange={e => setNotes(e.target.value)} className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right resize-none placeholder-gray-300" /></Field>
-        </div>
-      </Section>
-
-      {/* مسؤولو المبيعات */}
-      <Section title="مسؤولو المبيعات" sub="اختر السيلز المسؤولين عن هذه الرحلة"
-        icon={<svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2h5M12 12a4 4 0 100-8 4 4 0 000 8z" /></svg>}>
-        <div className="space-y-2">
-          {salesList.length === 0 && (
-            <p className="text-xs text-gray-400 text-center py-2">جاري التحميل...</p>
-          )}
-          {salesList.map(sale => {
-            const isSelected = selectedSales.includes(sale.id);
-            return (
-              <button
-                key={sale.id}
-                type="button"
-                onClick={() => toggleSale(sale.id)}
-                className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border transition-all text-right ${isSelected ? "border-[#c9a84c] bg-amber-50" : "border-gray-200 bg-white hover:border-[#c9a84c]"}`}
-              >
-                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${isSelected ? "border-[#c9a84c] bg-[#c9a84c]" : "border-gray-300"}`}>
-                  {isSelected && <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}
-                </div>
-                <div className="flex-1 px-3 text-right">
-                  <p className="text-sm font-medium text-gray-800">{sale.name}</p>
-                  <p className="text-xs text-gray-400">{sale.phone}</p>
-                </div>
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${isSelected ? "bg-[#c9a84c] text-white" : "bg-gray-100 text-gray-500"}`}>
-                  {sale.name?.charAt(0)}
-                </div>
-              </button>
-            );
-          })}
         </div>
       </Section>
 
@@ -1877,15 +2449,31 @@ export default function NewTripFormPage() {
       )}
 
       <button
+        type="button"
         onClick={handleSubmit}
-        disabled={submitting || !canCreate}
-        className="w-full bg-[#4a4644] text-white font-bold py-4 rounded-2xl hover:bg-black transition-colors text-sm disabled:opacity-60"
+        disabled={submitting || !canCreate || !selectedSales.length}
+        className="w-full bg-[#4a4644] text-white font-bold py-4 rounded-2xl hover:bg-black transition-colors text-sm disabled:opacity-60 disabled:cursor-not-allowed"
       >
-        {submitting ? "جاري الإنشاء..." : "إنشاء رحله"}
+        {submitting
+          ? "جاري الإنشاء..."
+          : !selectedSales.length
+            ? "تعذر تحديد حسابك — سجّلي الدخول تاني"
+            : "إنشاء رحله"}
       </button>
 
       {showScheduleException && (
-        <ExceptionModal onClose={() => setShowScheduleException(false)} />
+        <ExceptionModal
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onClose={() => setShowScheduleException(false)}
+          onConfirm={(items) => {
+            setTripExceptions((prev) => {
+              const byDate = new Map(prev.map((e) => [e.exception_date, e]));
+              for (const item of items) byDate.set(item.exception_date, item);
+              return [...byDate.values()].sort((a, b) => String(a.exception_date).localeCompare(String(b.exception_date)));
+            });
+          }}
+        />
       )}
 
       {/* Map Picker Modal */}
@@ -1894,6 +2482,19 @@ export default function NewTripFormPage() {
           title={mapModalTitle}
           onClose={() => setMapTarget(null)}
           onConfirm={handleMapConfirm}
+          initialPoint={
+            mapTarget === "from"
+              ? fromCoords
+              : mapTarget === "to"
+                ? toCoords
+                : mapTarget?.scope === "day"
+                  ? (() => {
+                      const day = normalizeDayRoute(multiDayRoutes[mapTarget.dayIdx]);
+                      const stop = day.stops[mapTarget.stopIdx];
+                      return mapTarget.type === "from" ? stop?.fromCoords : stop?.toCoords;
+                    })()
+                  : null
+          }
         />
       )}
 

@@ -3,6 +3,7 @@ import AppModal from "../ui/AppModal";
 import { useToast } from "../../lib/toast.jsx";
 import { usePermissions } from "../../hooks/usePermissions.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
+import { API_PERM } from "../../lib/apiPermissionIds.js";
 import { useAuthContext } from "../../context/AuthContext.jsx";
 import { updateRolePermissions, isProtectedRole } from "../../services/roleService.js";
 import { fetchPermissions, fetchRolePermissionLinksByRoleId } from "../../services/permissionService.js";
@@ -17,8 +18,12 @@ import PermissionModuleList from "./PermissionModuleList.jsx";
 export default function RolePermissionsModal({ isOpen, onClose, role, onSaved }) {
   const toast = useToast();
   const { role: myRoleId, refreshPermissions } = useAuthContext();
-  const { can, isAdmin } = usePermissions();
-  const canEdit = isAdmin || can(PERMISSIONS.PERMISSIONS_EDIT) || can(PERMISSIONS.ROLES_EDIT);
+  const { can, canId, isAdmin } = usePermissions();
+  const canEdit = isAdmin
+    || can(PERMISSIONS.PERMISSIONS_DETAILS)
+    || canId(API_PERM.PERMISSIONS_DETAILS)
+    || can(PERMISSIONS.PERMISSIONS_EDIT)
+    || can(PERMISSIONS.ROLES_EDIT);
   const [modules, setModules] = useState([]);
   const [moduleState, setModuleState] = useState({});
   const [loading, setLoading] = useState(false);
@@ -120,7 +125,7 @@ export default function RolePermissionsModal({ isOpen, onClose, role, onSaved })
 
         {isProtectedRole(role) ? (
           <p className="text-sm text-gray-600 text-right bg-gray-50 border border-gray-100 rounded-xl p-4">
-            دور الأدمن لديه صلاحيات كاملة تلقائياً — يمكنه تفعيل أي صلاحية لأي دور آخر.
+            دور الأدمن فقط لديه صلاحيات كاملة تلقائياً — لا يمكن تعديل صلاحياته من هنا.
           </p>
         ) : loading ? (
           <div className="flex justify-center py-12">

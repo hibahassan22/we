@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 
 import { offeredTripStatusBadge } from "./tripWithoutStatus.js";
+import { resolveTripSalesNames } from "../services/tripService.js";
 
 const OFFERED_STATUS_LABELS = {
   on_hold: "معلقة",
@@ -31,7 +32,7 @@ function driverName(trip) {
 }
 
 function salesNames(trip) {
-  return trip?.sales?.map((s) => s.name).filter(Boolean).join("، ") || "—";
+  return resolveTripSalesNames(trip);
 }
 
 function passengerName(trip) {

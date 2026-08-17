@@ -1,9 +1,24 @@
-import { useState, useEffect, useCallback } from "react";
-import { useAuthContext } from "../lib/AuthContext";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
-import { fetchSalesList } from "../services/salesService.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
+import { fetchSalesList, buildSalesNameByKey } from "../services/salesService.js";
+import { getIdToken } from "../services/authService.js";
+import { fetchPlatformAccounts } from "../services/platformAccountsService.js";
+import {
+  buildPlatformAccountNameById,
+  buildDriverActorBlocklist,
+  resolveActivityLogActorDisplay,
+  activityLogActorSearchText,
+} from "../lib/activityLogActor.js";
+import ActivityLogActorMeta from "./activity/ActivityLogActorMeta.jsx";
+import {
+  ACTIVITY_ACTION_LABELS,
+  activityActionMatchesFilter,
+  buildActivityActionFilterOptions,
+  getActivityActionLabel,
+} from "../lib/activityLogActionLabels.js";
 
 const BASE = "https://drivo1.elmoroj.com/api";
 
@@ -20,15 +35,29 @@ async function fetchAllDrivers() {
 
 // ======= Action type → Arabic label & style =======
 const ACTION_CONFIG = {
-  create_trip:        { label: "إنشاء رحلة",    bg: "bg-blue-50",   icon: "text-blue-500",   d: "M12 4v16m8-8H4" },
-  trip_payment:       { label: "دفعة",           bg: "bg-green-50",  icon: "text-green-500",  d: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
-  edit_trip:          { label: "تعديل رحلة",    bg: "bg-purple-50", icon: "text-purple-500", d: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" },
-  driver_violation:   { label: "شكوى سائق",     bg: "bg-red-50",    icon: "text-red-400",    d: "M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" },
-  delete_trip:        { label: "حذف رحلة",       bg: "bg-red-50",    icon: "text-red-400",    d: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" },
-  approve_trip:       { label: "موافقة رحلة",    bg: "bg-green-50",  icon: "text-green-500",  d: "M5 13l4 4L19 7" },
-  reject_trip:        { label: "رفض رحلة",       bg: "bg-red-50",    icon: "text-red-400",    d: "M6 18L18 6M6 6l12 12" },
+  create_trip:        { label: ACTIVITY_ACTION_LABELS.create_trip,        bg: "bg-blue-50",   icon: "text-blue-500",   d: "M12 4v16m8-8H4" },
+  trip_payment:       { label: ACTIVITY_ACTION_LABELS.trip_payment,       bg: "bg-green-50",  icon: "text-green-500",  d: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
+  trip_payment_approved: { label: ACTIVITY_ACTION_LABELS.trip_payment_approved, bg: "bg-green-50", icon: "text-green-500", d: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
+  driver_assignment:  { label: ACTIVITY_ACTION_LABELS.driver_assignment,  bg: "bg-amber-50",  icon: "text-amber-500",  d: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
+  driver_created:     { label: ACTIVITY_ACTION_LABELS.driver_created,     bg: "bg-teal-50",   icon: "text-teal-500",   d: "M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" },
+  customer_created:   { label: ACTIVITY_ACTION_LABELS.customer_created, bg: "bg-indigo-50", icon: "text-indigo-500", d: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
+  trip_edit_approved: { label: ACTIVITY_ACTION_LABELS.trip_edit_approved, bg: "bg-purple-50", icon: "text-purple-500", d: "M5 13l4 4L19 7" },
+  update_trip_request:{ label: ACTIVITY_ACTION_LABELS.update_trip_request,bg: "bg-purple-50", icon: "text-purple-500", d: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" },
+  edit_trip:          { label: ACTIVITY_ACTION_LABELS.edit_trip,          bg: "bg-purple-50", icon: "text-purple-500", d: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" },
+  driver_violation:   { label: ACTIVITY_ACTION_LABELS.driver_violation,   bg: "bg-red-50",    icon: "text-red-400",    d: "M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" },
+  delete_trip:        { label: ACTIVITY_ACTION_LABELS.delete_trip,        bg: "bg-red-50",    icon: "text-red-400",    d: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" },
+  approve_trip:       { label: ACTIVITY_ACTION_LABELS.approve_trip,       bg: "bg-green-50",  icon: "text-green-500",  d: "M5 13l4 4L19 7" },
+  reject_trip:        { label: ACTIVITY_ACTION_LABELS.reject_trip,        bg: "bg-red-50",    icon: "text-red-400",    d: "M6 18L18 6M6 6l12 12" },
   default:            { label: "نشاط",           bg: "bg-gray-50",   icon: "text-gray-400",   d: "M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
 };
+
+function getActionConfig(action_type, logTitle = "") {
+  if (action_type && ACTION_CONFIG[action_type]) return ACTION_CONFIG[action_type];
+  return {
+    ...ACTION_CONFIG.default,
+    label: getActivityActionLabel(action_type, logTitle),
+  };
+}
 
 // Role display config
 const ROLE_CONFIG = {
@@ -42,10 +71,6 @@ const ROLE_TABS = [
   { key: "sales",  label: "السيلز" },
   { key: "driver", label: "السائق" },
 ];
-
-function getActionConfig(action_type) {
-  return ACTION_CONFIG[action_type] || ACTION_CONFIG.default;
-}
 
 function formatDateTime(raw) {
   if (!raw) return { date: "—", time: "" };
@@ -72,14 +97,11 @@ function buildUrl(role, userId) {
 }
 
 export default function ActivityLogPage() {
-  const { user } = useAuthContext();
-  const { can } = usePermissions();
-  const canAdminTab = can(PERMISSIONS.ACTIVITY_ADMIN);
-  const canSalesTab = can(PERMISSIONS.ACTIVITY_SALES);
-  const canDriverTab = can(PERMISSIONS.ACTIVITY_DRIVER);
+  const { can, canId } = usePermissions();
+  const canAdminTab = canId(API_PERM.ACTIVITY_ADMIN) || can(PERMISSIONS.ACTIVITY_ADMIN);
+  const canSalesTab = canId(API_PERM.ACTIVITY_SALES) || can(PERMISSIONS.ACTIVITY_SALES);
+  const canDriverTab = canId(API_PERM.ACTIVITY_DRIVER) || can(PERMISSIONS.ACTIVITY_DRIVER);
   const canSwitchTabs = canAdminTab || canSalesTab || canDriverTab;
-
-  const currentUserId = user?.uid ?? "";
 
   const [activeTab, setActiveTab] = useState(() => {
     if (canAdminTab) return "admin";
@@ -87,6 +109,17 @@ export default function ActivityLogPage() {
     if (canDriverTab) return "driver";
     return "admin";
   });
+
+  useEffect(() => {
+    const allowed =
+      (activeTab === "admin" && canAdminTab) ||
+      (activeTab === "sales" && canSalesTab) ||
+      (activeTab === "driver" && canDriverTab);
+    if (allowed) return;
+    if (canAdminTab) setActiveTab("admin");
+    else if (canSalesTab) setActiveTab("sales");
+    else if (canDriverTab) setActiveTab("driver");
+  }, [activeTab, canAdminTab, canSalesTab, canDriverTab]);
 
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +132,7 @@ export default function ActivityLogPage() {
   // Drivers list (for admin driver tab)
   const [driversList, setDriversList] = useState([]);
   const [selectedDriverId, setSelectedDriverId] = useState("");
+  const [platformAccounts, setPlatformAccounts] = useState([]);
 
   const { searchQuery, setSearchQuery } = useGlobalSearch();
 
@@ -106,19 +140,27 @@ export default function ActivityLogPage() {
   const [actionFilter, setActionFilter] = useState("الكل");
 
   const fetchLogs = useCallback(async () => {
+    if (!canSwitchTabs) {
+      setLogs([]);
+      setLoading(false);
+      setError("");
+      return;
+    }
     // For admin sales tab: require a selected sales id
-    if (activeTab === "sales" && canSwitchTabs && !selectedSalesId) return;
-    if (activeTab === "driver" && canSwitchTabs && !selectedDriverId) return;
+    if (activeTab === "sales" && !selectedSalesId) return;
+    if (activeTab === "driver" && !selectedDriverId) return;
 
     setLoading(true);
     setError("");
     setLogs([]);
     try {
-      const userId = canSwitchTabs
-        ? (activeTab === "sales" ? selectedSalesId : activeTab === "driver" ? selectedDriverId : "")
-        : currentUserId;
+      const userId =
+        activeTab === "sales" ? selectedSalesId : activeTab === "driver" ? selectedDriverId : "";
       const url = buildUrl(activeTab, userId);
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
+      const token = await getIdToken().catch(() => null);
+      const headers = { Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(url, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setLogs(parseList(data));
@@ -128,7 +170,7 @@ export default function ActivityLogPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, canSwitchTabs, currentUserId, selectedSalesId, selectedDriverId]);
+  }, [activeTab, canSwitchTabs, selectedSalesId, selectedDriverId]);
 
   useEffect(() => {
     fetchLogs();
@@ -143,6 +185,9 @@ export default function ActivityLogPage() {
     fetchAllDrivers()
       .then((list) => setDriversList(list))
       .catch((err) => console.error("fetchAllDrivers error:", err));
+    fetchPlatformAccounts()
+      .then((list) => setPlatformAccounts(Array.isArray(list) ? list : []))
+      .catch((err) => console.error("fetchPlatformAccounts error:", err));
   }, [canSwitchTabs]);
 
   // Load sales list when admin switches to sales tab (pre-select first item)
@@ -174,8 +219,11 @@ export default function ActivityLogPage() {
     setLogs([]);
   }, [activeTab]);
 
-  // Unique action types from current logs
-  const actionTypes = ["الكل", ...new Set(logs.map((l) => l.action_type).filter(Boolean))];
+  // Unique action types for filter (Arabic labels, English keys as values)
+  const actionFilterOptions = useMemo(
+    () => buildActivityActionFilterOptions(logs),
+    [logs],
+  );
 
   // Lookup maps: id → name
   const driverNameMap = Object.fromEntries(
@@ -184,8 +232,22 @@ export default function ActivityLogPage() {
   const salesNameMap = Object.fromEntries(
     salesList.map((s) => [s.id, s.name])
   );
+  const salesByKey = useMemo(() => buildSalesNameByKey(salesList), [salesList]);
+  const accountNameById = useMemo(
+    () => buildPlatformAccountNameById(platformAccounts),
+    [platformAccounts],
+  );
+  const driverActorBlocklist = useMemo(
+    () => buildDriverActorBlocklist(driversList),
+    [driversList],
+  );
 
   const filtered = logs.filter((log) => {
+    const actorDisplay = resolveActivityLogActorDisplay(log, {
+      salesByKey,
+      accountNameById,
+      driverActorBlocklist,
+    });
     const q = searchQuery.trim().toLowerCase();
     const matchSearch =
       q === "" ||
@@ -194,8 +256,13 @@ export default function ActivityLogPage() {
       (log.title ?? "").toLowerCase().includes(q) ||
       (log.description ?? "").toLowerCase().includes(q) ||
       (log.driver?.name ?? "").toLowerCase().includes(q) ||
-      (log.sales_user?.name ?? "").toLowerCase().includes(q);
-    const matchAction = actionFilter === "الكل" || log.action_type === actionFilter;
+      (log.sales_user?.name ?? "").toLowerCase().includes(q) ||
+      activityLogActorSearchText(actorDisplay).includes(q);
+    const matchAction = activityActionMatchesFilter(
+      log.action_type,
+      actionFilter,
+      log.title,
+    );
     return matchSearch && matchAction;
   });
 
@@ -210,6 +277,12 @@ export default function ActivityLogPage() {
 
       <div className="bg-white rounded-2xl shadow-sm p-5 space-y-4">
 
+        {visibleRoleTabs.length === 0 ? (
+          <p className="text-center text-sm text-gray-400 py-10">
+            لا توجد صلاحيات لعرض سجل النشاطات. فعّل أحد تبويبات الأدمن أو السيلز أو السائق من الصلاحيات.
+          </p>
+        ) : (
+          <>
         {/* Role Tabs — only admin sees all tabs */}
         {visibleRoleTabs.length > 1 && (
           <div className="flex gap-2 bg-gray-50 rounded-xl p-1">
@@ -229,8 +302,8 @@ export default function ActivityLogPage() {
           </div>
         )}
 
-        {/* Current tab badge (non-admin) */}
-        {visibleRoleTabs.length <= 1 && (
+        {/* Current tab badge (single allowed tab) */}
+        {visibleRoleTabs.length === 1 && (
           <div className="flex justify-end">
             <span className={`text-xs font-medium px-3 py-1 rounded-full ${ROLE_CONFIG[activeTab]?.color ?? "bg-gray-100 text-gray-500"}`}>
               {ROLE_CONFIG[activeTab]?.label ?? activeTab}
@@ -284,8 +357,8 @@ export default function ActivityLogPage() {
               onChange={(e) => setActionFilter(e.target.value)}
               className="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 text-gray-600 text-right"
             >
-              {actionTypes.map((t) => (
-                <option key={t}>{getActionConfig(t).label !== "نشاط" ? getActionConfig(t).label : t}</option>
+              {actionFilterOptions.map(({ key, label }) => (
+                <option key={key} value={key}>{label}</option>
               ))}
             </select>
           </div>
@@ -298,7 +371,7 @@ export default function ActivityLogPage() {
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="بحث برقم الرحلة أو الوصف..."
+                placeholder="بحث برقم الرحلة أو الموظف أو الأكونت..."
                 className="bg-transparent text-sm outline-none w-full placeholder-gray-300 text-right"
                 dir="rtl"
               />
@@ -346,17 +419,20 @@ export default function ActivityLogPage() {
         ) : (
           <div className="space-y-3 pt-1">
             {filtered.map((log) => {
-              const cfg = getActionConfig(log.action_type);
+              const cfg = getActionConfig(log.action_type, log.title);
               const { date, time } = formatDateTime(log.created_at);
+              const actorDisplay = resolveActivityLogActorDisplay(log, {
+                salesByKey,
+                accountNameById,
+                driverActorBlocklist,
+              });
 
-              // Determine who performed the action — prefer name over raw id
-              const actor =
-                log.driver?.name ??
-                log.sales_user?.name ??
-                log.performed_by ??
-                (log.driver_id ? (driverNameMap[log.driver_id] ?? log.driver_id) : null) ??
-                (log.sales_id  ? (salesNameMap[log.sales_id]   ?? log.sales_id)  : null) ??
-                "—";
+              // من نفّذ العملية — موظف + أكونت من sale_id / account_id
+              const actorParts = [
+                actorDisplay.employeeLabel,
+                actorDisplay.accountLabel,
+              ].filter(Boolean);
+              const actor = actorParts.length ? actorParts.join(" · ") : "—";
 
               // Replace raw IDs in description with names
               let description = log.description ?? "";
@@ -397,6 +473,7 @@ export default function ActivityLogPage() {
                           )}
                         </div>
                         <p className="text-xs text-gray-500 mt-0.5">بواسطة: {actor}</p>
+                        <ActivityLogActorMeta actor={actorDisplay} />
                       </div>
                     </div>
                     {description && (
@@ -413,6 +490,8 @@ export default function ActivityLogPage() {
               <p className="text-center text-gray-400 text-sm py-8">لا توجد نشاطات</p>
             )}
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

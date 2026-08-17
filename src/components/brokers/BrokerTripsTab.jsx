@@ -6,6 +6,12 @@ import {
   fetchApprovedBrokerWithdrawals,
 } from "../../services/brokerService.js";
 import { getBrokerWithdrawCountdown } from "../../lib/brokerWithdrawCountdown.js";
+import {
+  assignedTripStatusListBadge,
+  resolveTripStatusApiKey,
+  resolveWithoutDriverEditStatus,
+  tripStatusDisplayBadge,
+} from "../../lib/tripWithoutStatus.js";
 import { useToast } from "../../lib/toast.jsx";
 import ExportColumnsModal from "../ExportColumnsModal.jsx";
 import ColVisibilityToggle from "../ui/ColVisibilityToggle.jsx";
@@ -38,18 +44,24 @@ const TABLE_COLUMNS = [
   { key: "withdraw",          label: "سحب" },
 ];
 
-const STATUS_MAP = {
-  completed: { label: "مكتملة", cls: "bg-green-50 text-green-700" },
-  تم: { label: "مكتملة", cls: "bg-green-50 text-green-700" },
-  active: { label: "نشطة", cls: "bg-amber-50 text-amber-700" },
-  in_progress: { label: "قيد التنفيذ", cls: "bg-blue-50 text-blue-700" },
-  progress: { label: "قيد التنفيذ", cls: "bg-blue-50 text-blue-700" },
-  pending: { label: "معلقة", cls: "bg-gray-100 text-gray-600" },
-  offered: { label: "معروضة", cls: "bg-amber-50 text-amber-700" },
-  cancelled: { label: "ملغاة", cls: "bg-red-50 text-red-600" },
-};
+const STATUS_FILTER_OPTIONS = [
+  { id: "all", label: "الكل" },
+  { id: "pending", label: "نشط" },
+  { id: "on_hold", label: "معلقة" },
+  { id: "completed", label: "تمت" },
+  { id: "cancelled", label: "ملغية" },
+  { id: "terminated", label: "متكنسلة" },
+];
 
-const statusInfo = (s) => STATUS_MAP[s] ?? { label: s || "—", cls: "bg-gray-100 text-gray-600" };
+function brokerTripStatusKey(trip) {
+  const raw = trip?.trip_status ?? trip?.status;
+  return resolveTripStatusApiKey(raw) ?? resolveWithoutDriverEditStatus({ trip_status: raw, status: raw });
+}
+
+function brokerTripStatusBadge(trip) {
+  const raw = trip?.trip_status ?? trip?.status;
+  return assignedTripStatusListBadge(raw) || tripStatusDisplayBadge(raw);
+}
 
 function fmtMoney(n) {
   const num = Number(n) || 0;
@@ -152,7 +164,7 @@ export default function BrokerTripsTab({ broker }) {
 
   const filtered = useMemo(() => {
     if (statusFilter === "all") return trips;
-    return trips.filter((t) => t.status === statusFilter);
+    return trips.filter((t) => brokerTripStatusKey(t) === statusFilter);
   }, [trips, statusFilter]);
 
   const totals = useMemo(
@@ -179,7 +191,7 @@ export default function BrokerTripsTab({ broker }) {
       const full = {
         from: t.from || "—",
         to: t.to || "—",
-        status: statusInfo(t.status).label,
+        status: brokerTripStatusBadge(t).label,
         total_price: t.total_price,
         broker_commission: t.broker_commission,
         our_commission: t.our_commission,
@@ -289,12 +301,7 @@ export default function BrokerTripsTab({ broker }) {
             </button>
             {filterOpen && (
               <div className="absolute left-0 mt-1 z-20 w-40 rounded-xl border border-gray-200 bg-white shadow-lg py-1 text-right">
-                {[
-                  { id: "all", label: "الكل" },
-                  { id: "completed", label: "مكتملة" },
-                  { id: "active", label: "نشطة" },
-                  { id: "cancelled", label: "ملغاة" },
-                ].map((opt) => (
+                {STATUS_FILTER_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -369,7 +376,7 @@ export default function BrokerTripsTab({ broker }) {
             ) : (
               <>
                 {paginated.map((trip) => {
-                  const status = statusInfo(trip.status);
+                  const statusBadge = brokerTripStatusBadge(trip);
                   return (
                     <tr key={trip.id} className="border-b border-gray-50 hover:bg-gray-50/60 transition-colors">
                       {TABLE_COLUMNS.map((col) => {
@@ -383,8 +390,8 @@ export default function BrokerTripsTab({ broker }) {
                           case "status":
                             return (
                               <td key={col.key} className="px-4 py-3.5">
-                                <span className={`text-xs px-2.5 py-1 rounded-lg font-medium ${status.cls}`}>
-                                  {status.label}
+                                <span className={`${statusBadge.color} text-white text-xs px-2.5 py-0.5 rounded-full font-medium`}>
+                                  {statusBadge.label}
                                 </span>
                               </td>
                             );

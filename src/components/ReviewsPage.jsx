@@ -139,7 +139,7 @@ export default function ReviewsPage() {
         <div className="text-right">
           <h1 className="text-xl font-bold text-gray-800">المراجعات</h1>
           <p className="text-xs text-gray-400 mt-0.5">
-            تقرير المدفوعات — الموظف والأكونت هما من نفّذ الإجراء على الرحلة
+            الموظف والأكونت من تتبع الدفعة (sale_id / account_id)
           </p>
         </div>
         <div className="flex items-center gap-2">

@@ -8,8 +8,62 @@ const DAY_ID_TO_LABEL = {
   fri: "الجمعة",
 };
 
+const LABEL_TO_DAY_ID = {
+  السبت: "sat",
+  الأحد: "sun",
+  الاحد: "sun",
+  الإثنين: "mon",
+  الاثنين: "mon",
+  الثلاثاء: "tue",
+  الأربعاء: "wed",
+  الاربعاء: "wed",
+  الخميس: "thu",
+  الجمعة: "fri",
+  sat: "sat",
+  sun: "sun",
+  mon: "mon",
+  tue: "tue",
+  wed: "wed",
+  thu: "thu",
+  fri: "fri",
+};
+
+export const OPERATION_DAY_OPTIONS = [
+  { id: "sat", short: "س", label: "السبت" },
+  { id: "sun", short: "ح", label: "الأحد" },
+  { id: "mon", short: "ن", label: "الإثنين" },
+  { id: "tue", short: "ث", label: "الثلاثاء" },
+  { id: "wed", short: "ر", label: "الأربعاء" },
+  { id: "thu", short: "خ", label: "الخميس" },
+  { id: "fri", short: "ج", label: "الجمعة" },
+];
+
 export function mapOperationDays(dayIds = []) {
   return dayIds.map((id) => DAY_ID_TO_LABEL[id]).filter(Boolean);
+}
+
+/** يحول نص/مصفوفة أيام عربية أو ids → ["sat","sun",...] */
+export function parseOperationDayIds(raw) {
+  let parts = [];
+  if (Array.isArray(raw)) {
+    parts = raw;
+  } else if (typeof raw === "string") {
+    parts = raw.split(/[،,]/).map((s) => s.trim()).filter(Boolean);
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const id = LABEL_TO_DAY_ID[part] ?? LABEL_TO_DAY_ID[String(part).trim()];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+export function formatOperationDaysText(dayIds = []) {
+  return mapOperationDays(dayIds).join("، ");
 }
 
 export function mapTripType(passengers) {
@@ -35,12 +89,12 @@ const CAR_SIZE_TO_API = {
 };
 
 export function mapVehicleSize(carSize) {
-  if (!carSize) return "كبيرة";
+  if (!carSize) return "صغيرة";
   const key = String(carSize).toLowerCase();
   if (CAR_SIZE_TO_API[key]) return CAR_SIZE_TO_API[key];
   const raw = String(carSize).trim();
   if (raw === "صغيرة" || raw === "متوسطه" || raw === "كبيرة") return raw;
-  return "كبيرة";
+  return "صغيرة";
 }
 
 export function calcOurCommission15(priceVal) {
@@ -113,13 +167,26 @@ export function buildTripCreatePayload(form) {
   const operationDays = mapOperationDays(form.activeDays);
   const isBoth = form.direction === "both";
 
+  const salesIds = [
+    ...new Set(
+      (Array.isArray(form.selectedSales) ? form.selectedSales : [])
+        .map((id) => String(id ?? "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!salesIds.length) {
+    throw new Error("sales_ids مطلوب — اختر سيلز واحد على الأقل من مسؤولي المبيعات");
+  }
+
   const payload = {
     trip_date: form.dateFrom || new Date().toISOString().split("T")[0],
     trip_type: mapTripType(form.passengers),
     route_type: mapRouteType(form.routeType),
     route_direction: mapRouteDirection(form.direction),
     subscription_type: mapSubscriptionType(form.subType),
-    trip_days_count: operationDays.length || 1,
+    trip_days_count: Number(form.tripDaysCount) > 0
+      ? Number(form.tripDaysCount)
+      : (operationDays.length || 1),
     operation_days: operationDays,
     departure_time: formatApiTime(form.departureTime) ?? "07:00",
     return_time: isBoth ? formatApiTime(form.returnTime) : null,
@@ -128,7 +195,7 @@ export function buildTripCreatePayload(form) {
     from: form.fromCity || "—",
     to: form.toCity || "—",
     trip_notes: form.notes || null,
-    sales_ids: form.selectedSales ?? [],
+    sales_ids: salesIds,
     vehicle_size: mapVehicleSize(form.carSize),
   };
 
@@ -184,4 +251,13 @@ export function buildTripCreatePayload(form) {
   payload.trip_exceptions = Array.isArray(form.tripExceptions) ? form.tripExceptions : [];
 
   return payload;
+}
+
+/** المدفوع من العمولة غطّى العمولة بالكامل → إخفاء «إضافة دفعة» */
+export function isTripCommissionFullyPaid(trip) {
+  const commission = Number(trip?.our_commission ?? trip?.commission_amount ?? 0);
+  if (!Number.isFinite(commission) || commission <= 0) return false;
+  const paid = Number(trip?.amount_paid ?? trip?.paid_amount ?? 0);
+  if (!Number.isFinite(paid)) return false;
+  return paid >= commission;
 }

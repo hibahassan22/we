@@ -1,3 +1,9 @@
+import {
+  applyTrackingActorToFormData,
+  fetchTrackingActor,
+} from "./assignmentContext.js";
+import { trackedFetch } from "./trackedApi.js";
+
 const API_BASE = "https://drivo1.elmoroj.com/api";
 
 export const DRIVER_STATUS_COLORS = {
@@ -182,6 +188,9 @@ export async function updateDriverStatus(driverId, statusId, options = {}) {
     fd.append("stop_reason", stopReason);
   }
 
+  const tracking = await fetchTrackingActor();
+  applyTrackingActorToFormData(fd, tracking);
+
   const res = await fetch(`${API_BASE}/driverstest/update/${driverId}`, {
     method: "POST",
     headers: { Accept: "application/json" },
@@ -201,7 +210,7 @@ export async function updateDriverStatus(driverId, statusId, options = {}) {
 export async function sendDriverNotification(driverId, title, body) {
   if (!driverId) throw new Error("معرّف السائق غير متوفر");
 
-  const res = await fetch(`${API_BASE}/send-driver-notification`, {
+  const res = await trackedFetch(`${API_BASE}/send-driver-notification`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ driver_id: driverId, title, body }),

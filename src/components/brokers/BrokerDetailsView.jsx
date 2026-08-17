@@ -58,7 +58,7 @@ function BrokerMediaImage({ src, alt, className }) {
 /**
  * BrokerDetailsView — مثل صفحة السائقين (بدون ملاحظات / تنبيهات / تقييمات)
  */
-export default function BrokerDetailsView({ broker, onBack, onEdit, onDelete }) {
+export default function BrokerDetailsView({ broker, onBack, onEdit, onDelete, canEdit = true, canDelete = true }) {
   const [activeTab, setActiveTab] = useState("personal");
 
   if (!broker) return null;
@@ -93,6 +93,7 @@ export default function BrokerDetailsView({ broker, onBack, onEdit, onDelete }) 
 
       <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
+          {canEdit && (
           <button
             type="button"
             onClick={() => onEdit?.(broker)}
@@ -100,6 +101,8 @@ export default function BrokerDetailsView({ broker, onBack, onEdit, onDelete }) 
           >
             تعديل
           </button>
+          )}
+          {canDelete && (
           <button
             type="button"
             onClick={() => onDelete?.(broker)}
@@ -107,6 +110,7 @@ export default function BrokerDetailsView({ broker, onBack, onEdit, onDelete }) 
           >
             حذف
           </button>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <div className="text-right">

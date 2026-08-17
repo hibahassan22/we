@@ -3,6 +3,7 @@ import { useToast } from "../lib/toast";
 import { useAuthContext } from "../context/AuthContext.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import AppModal, { ModalField, ModalActions, modalInputClass, ConfirmModal } from "./ui/AppModal";
@@ -14,9 +15,17 @@ import {
   updateCustomer,
   deleteCustomer,
   formatGenderLabel,
+  fetchCustomersList,
 } from "../services/customerService.js";
 import { exportToExcel } from "../lib/exportExcel.js";
 import ExportColumnsModal from "./ExportColumnsModal.jsx";
+import { trackedFetch } from "../lib/trackedApi.js";
+import {
+  sanitizePhoneInputFiveStart,
+  validatePhoneTenDigitsFiveStart,
+  normalizeSaudiPhoneForInputFiveStart,
+} from "../lib/phoneValidation.js";
+import { useNationalities } from "../hooks/useNationalities.js";
 
 const API_BASE = "/api";
 
@@ -67,6 +76,7 @@ const ClientDetailsModal = ({
   onUpdateClient,
   onAddNote,
 }) => {
+  const toast = useToast();
   const { can } = usePermissions();
   const canView = can(PERMISSIONS.CLIENTS_READ);
   const canEdit = can(PERMISSIONS.CLIENTS_EDIT);
@@ -76,10 +86,14 @@ const ClientDetailsModal = ({
   const [editedClient, setEditedClient] = useState(null);
   const [noteText, setNoteText] = useState("");
   const [saving, setSaving] = useState(false);
+  const { names: nationalityOptions, loading: nationalitiesLoading } = useNationalities(isOpen);
 
   useEffect(() => {
     if (isOpen && client) {
-      setEditedClient(client);
+      setEditedClient({
+        ...client,
+        phone: normalizeSaudiPhoneForInputFiveStart(client.phone ?? ""),
+      });
       setNoteText("");
       setActiveTab("basic");
       setIsEditing(initialEditMode && canEdit);
@@ -91,8 +105,16 @@ const ClientDetailsModal = ({
   const handleSaveChanges = async (e) => {
     e.preventDefault();
     if (!canEdit || !editedClient) return;
+    const phoneCheck = validatePhoneTenDigitsFiveStart(editedClient.phone);
+    if (!phoneCheck.valid) {
+      toast.error(phoneCheck.message || "أدخل رقم هاتف صحيح (9 أرقام تبدأ بـ 5)");
+      return;
+    }
     setSaving(true);
-    const success = await onUpdateClient(editedClient);
+    const success = await onUpdateClient({
+      ...editedClient,
+      phone: phoneCheck.normalized,
+    });
     setSaving(false);
     if (success) {
       setIsEditing(false);
@@ -198,14 +220,28 @@ const ClientDetailsModal = ({
 
               <div className="space-y-1.5 text-right">
                 <label className="text-xs font-medium text-gray-400 block">رقم الهاتف</label>
-                <input
-                  type="text"
-                  value={editedClient.phone}
-                  onChange={(e) => setEditedClient({ ...editedClient, phone: e.target.value })}
-                  className="w-full border border-gray-200 rounded-xl px-4 py-2 text-gray-700 text-sm focus:outline-none focus:border-amber-500 text-left"
-                  dir="ltr"
-                  required
-                />
+                <div className="flex gap-2" dir="ltr">
+                  <span className="shrink-0 flex items-center px-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm text-gray-600">
+                    +966
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={editedClient.phone}
+                    onChange={(e) =>
+                      setEditedClient({
+                        ...editedClient,
+                        phone: sanitizePhoneInputFiveStart(e.target.value),
+                      })
+                    }
+                    placeholder="5xxxxxxxx"
+                    maxLength={9}
+                    className="flex-1 border border-gray-200 rounded-xl px-4 py-2 text-gray-700 text-sm focus:outline-none focus:border-amber-500 text-left"
+                    dir="ltr"
+                    required
+                  />
+                </div>
+                <p className="text-[11px] text-gray-400">9 أرقام تبدأ بـ 5 — مثال: 5xxxxxxxx</p>
               </div>
 
               <div className="space-y-1.5 text-right">
@@ -220,12 +256,22 @@ const ClientDetailsModal = ({
 
               <div className="space-y-1.5 text-right">
                 <label className="text-xs font-medium text-gray-400 block">الجنسية</label>
-                <input
-                  type="text"
-                  value={editedClient.nationality}
+                <select
+                  value={editedClient.nationality || ""}
                   onChange={(e) => setEditedClient({ ...editedClient, nationality: e.target.value })}
-                  className="w-full border border-gray-200 rounded-xl px-4 py-2 text-gray-700 text-sm focus:outline-none focus:border-amber-500 text-right"
-                />
+                  disabled={nationalitiesLoading}
+                  className="w-full border border-gray-200 rounded-xl px-4 py-2 text-gray-700 text-sm focus:outline-none focus:border-amber-500 text-right bg-white appearance-none disabled:opacity-60"
+                >
+                  <option value="" disabled hidden>
+                    {nationalitiesLoading ? "جاري تحميل الجنسيات..." : "اختر الجنسية"}
+                  </option>
+                  {editedClient.nationality && !nationalityOptions.includes(editedClient.nationality) && (
+                    <option value={editedClient.nationality}>{editedClient.nationality}</option>
+                  )}
+                  {nationalityOptions.map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="space-y-1.5 text-right">
@@ -402,8 +448,8 @@ export default function ClientsPage() {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const toast = useToast();
   const { user } = useAuthContext();
-  const { can } = usePermissions();
-  const canCreate = can(PERMISSIONS.CLIENTS_CREATE);
+  const { can, canId } = usePermissions();
+  const canCreate = canId(API_PERM.ADD_CLIENT);
   const canView = can(PERMISSIONS.CLIENTS_READ);
   const canEdit = can(PERMISSIONS.CLIENTS_EDIT);
   const canDelete = can(PERMISSIONS.CLIENTS_DELETE);
@@ -412,6 +458,7 @@ export default function ClientsPage() {
 
   const [filterGender, setFilterGender] = useState("");
   const [filterNationality, setFilterNationality] = useState("");
+  const { names: nationalityFilterOptions } = useNationalities(true);
 
   const filteredClients = useMemo(
     () => filterByGlobalSearch(clients, searchQuery, (c) => [
@@ -453,14 +500,10 @@ export default function ClientsPage() {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE}/Allcustomers`, {
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) throw new Error(`فشل جلب العملاء: ${response.status}`);
-      const data = await response.json();
-      const apiClients = Array.isArray(data.customers) ? data.customers.map(mapCustomerToClient) : [];
+      const list = await fetchCustomersList();
+      const apiClients = (Array.isArray(list) ? list : []).map(mapCustomerToClient);
       setClients(apiClients);
-      setTotalClients(data.total_customers || apiClients.length || 0);
+      setTotalClients(apiClients.length);
     } catch (err) {
       setError(err.message || "حدث خطأ أثناء تحميل العملاء");
     } finally {
@@ -570,7 +613,7 @@ export default function ClientsPage() {
     if (!noteMessage) return false;
     try {
       const date = new Date().toISOString().split("T")[0];
-      const response = await fetch(`${API_BASE}/customer-notes`, {
+      const response = await trackedFetch(`${API_BASE}/customer-notes`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -694,9 +737,15 @@ export default function ClientsPage() {
             className="h-9 border border-gray-200 rounded-xl px-3 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none"
           >
             <option value="">جميع الجنسيات</option>
-            {[...new Set(clients.map((c) => c.nationality).filter(Boolean))].sort().map((n) => (
+            {nationalityFilterOptions.map((n) => (
               <option key={n} value={n}>{n}</option>
             ))}
+            {[...new Set(clients.map((c) => c.nationality).filter(Boolean))]
+              .filter((n) => !nationalityFilterOptions.includes(n))
+              .sort()
+              .map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
           </select>
         </div>
       </div>

@@ -5,7 +5,7 @@ import BrokerFormModal from "./brokers/BrokerFormModal.jsx";
 import BrokerDetailsView from "./brokers/BrokerDetailsView.jsx";
 import { fetchBrokers, fetchBrokerById, deleteBroker } from "../services/brokerService.js";
 import { usePermissions } from "../hooks/usePermissions.js";
-import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import { bannerImage } from "../lib/images.js";
@@ -92,7 +92,7 @@ const BROKERS_COLUMNS = [
 
 export default function BrokersPage() {
   const toast = useToast();
-  const { can } = usePermissions();
+  const { canId } = usePermissions();
   const { searchQuery } = useGlobalSearch();
   const [exportOpen, setExportOpen] = useState(false);
   const [hiddenCols, setHiddenCols] = useState(new Set());
@@ -100,10 +100,10 @@ export default function BrokersPage() {
     const next = new Set(prev); next.has(key) ? next.delete(key) : next.add(key); return next;
   });
 
-  const canView = can(PERMISSIONS.BROKERS_READ) || can(PERMISSIONS.DRIVERS_READ);
-  const canCreate = can(PERMISSIONS.BROKERS_CREATE) || can(PERMISSIONS.DRIVERS_CREATE);
-  const canEdit = can(PERMISSIONS.BROKERS_EDIT) || can(PERMISSIONS.DRIVERS_EDIT);
-  const canDelete = can(PERMISSIONS.BROKERS_DELETE) || can(PERMISSIONS.DRIVERS_DELETE);
+  const canViewDetails = canId(API_PERM.BROKER_DETAILS);
+  const canCreate = canId(API_PERM.BROKER_ADD);
+  const canEdit = canId(API_PERM.BROKER_UPDATE);
+  const canDelete = canId(API_PERM.BROKER_DELETE);
 
   const [brokers, setBrokers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -187,7 +187,7 @@ export default function BrokersPage() {
   };
 
   const openBrokerDetails = async (broker) => {
-    if (!broker?.id) return;
+    if (!broker?.id || !canViewDetails) return;
     setSelectedBroker(broker);
     try {
       const detail = await fetchBrokerById(broker.id);
@@ -221,11 +221,13 @@ export default function BrokersPage() {
         <BrokerDetailsView
           broker={selectedBroker}
           onBack={() => setSelectedBroker(null)}
-          onEdit={(b) => setModalState({ type: "edit", broker: b })}
-          onDelete={(b) => setModalState({ type: "delete", broker: b })}
+          onEdit={(b) => canEdit && setModalState({ type: "edit", broker: b })}
+          onDelete={(b) => canDelete && setModalState({ type: "delete", broker: b })}
+          canEdit={canEdit}
+          canDelete={canDelete}
         />
         <BrokerFormModal
-          isOpen={modalState.type === "edit"}
+          isOpen={modalState.type === "edit" && canEdit}
           onClose={closeModal}
           brokerData={modalState.broker}
           onSaved={(saved) => {
@@ -303,7 +305,7 @@ export default function BrokersPage() {
                 className="w-full h-9 border border-[#e8dfd0] rounded-xl pr-3 pl-8 text-sm focus:border-[#c9a84c] focus:outline-none bg-white text-right appearance-none text-gray-700">
                 <option value="">الكل</option>
                 <option value="نقدي">نقدي (SR)</option>
-                <option value="نسبة">نسبة (%)</option>
+                <option value="نسبة مئوية">نسبة (%)</option>
               </select>
               <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
@@ -359,7 +361,7 @@ export default function BrokersPage() {
                       {vis.has("clients_count") && <td className="px-4 py-3.5 text-gray-700 font-medium">{broker.clients_count}</td>}
                       <td className="px-4 py-3.5">
                         <ActionIcons
-                          canView={canView}
+                          canView={canViewDetails}
                           canEdit={canEdit}
                           canDelete={canDelete}
                           onView={() => openBrokerDetails(broker)}
@@ -421,7 +423,7 @@ export default function BrokersPage() {
       </div>
 
       <BrokerFormModal
-        isOpen={modalState.type === "add" || modalState.type === "edit"}
+        isOpen={(modalState.type === "add" && canCreate) || (modalState.type === "edit" && canEdit)}
         onClose={closeModal}
         brokerData={modalState.type === "edit" ? modalState.broker : null}
         onSaved={fetchList}

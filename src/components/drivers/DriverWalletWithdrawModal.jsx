@@ -8,7 +8,7 @@ import AppModal, { ModalField, ModalActions, modalInputClass } from "../ui/AppMo
 
 import {
 
-  DRIVER_BALANCE_REFUND_OPTIONS,
+  DRIVER_BALANCE_WITHDRAW_OPTIONS,
 
   REFUND_METHOD_API,
 
@@ -108,7 +108,7 @@ export default function DriverWalletWithdrawModal({
 
     if (!method) {
 
-      toast.error("اختر طريقة الاسترداد");
+      toast.error("اختر طريقة السحب");
 
       return;
 
@@ -118,7 +118,7 @@ export default function DriverWalletWithdrawModal({
 
     if (!Number.isFinite(value) || value <= 0) {
 
-      toast.error("أدخل مبلغ الاسترداد");
+      toast.error("أدخل مبلغ السحب");
 
       return;
 
@@ -152,7 +152,7 @@ export default function DriverWalletWithdrawModal({
 
       });
 
-      toast.success(json?.message || "تم إرسال طلب الاسترداد لمركز الموافقات");
+      toast.success(json?.message || "تم إرسال طلب السحب لمركز الموافقات");
 
       onSuccess?.();
 
@@ -180,7 +180,7 @@ export default function DriverWalletWithdrawModal({
 
       onClose={onClose}
 
-      title="معالجة استرداد"
+      title="معالجة السحب"
 
       subtitle={driverName ? `السائق: ${driverName} — يُرسل الطلب لمركز الموافقات` : "يُرسل الطلب لمركز الموافقات"}
 
@@ -206,7 +206,7 @@ export default function DriverWalletWithdrawModal({
 
         <div className="grid gap-2.5">
 
-          {DRIVER_BALANCE_REFUND_OPTIONS.map((m) => {
+          {DRIVER_BALANCE_WITHDRAW_OPTIONS.map((m) => {
 
             const meta = METHOD_ICONS[m.value] ?? METHOD_ICONS[REFUND_METHOD_API.company_account];
 
@@ -288,7 +288,7 @@ export default function DriverWalletWithdrawModal({
 
           <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
 
-            <ModalField label="مبلغ الاسترداد (ر.س)" required>
+            <ModalField label="مبلغ السحب (ر.س)" required>
 
               <input
 

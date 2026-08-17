@@ -10,12 +10,15 @@ import DriverFormModal from "./drivers/DriverFormModal.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
 import { getDriverBankAccount } from "../lib/driverUtils.js";
-import { getDriverBankingData, bankingStatusFromBalance, isWalletBalanceDebtor, saveDriverBankingData, extractWalletBalanceFromResponse, parseWalletBalance } from "../lib/driverBanking.js";
+import { getDriverBankingData, bankingStatusFromBalance, isWalletBalanceDebtor, saveDriverBankingData, extractWalletBalanceFromResponse, parseWalletBalance, mergeDriverFinancialFields } from "../lib/driverBanking.js";
+import { fetchDriverById } from "../lib/driverStatuses.js";
 import {
   fetchUnpaidApprovedPaymentRequests,
   listApprovedBrokerRecipients,
   listApprovedRefundRecipients,
 } from "../services/brokerService.js";
+import { fetchApiActorContext } from "../lib/assignmentContext.js";
+import { phonesMatchSearch } from "../lib/phoneValidation.js";
 
 const readOnlyInputClass = `${modalInputClass} bg-gray-50 text-gray-600 cursor-not-allowed`;
 
@@ -54,13 +57,24 @@ function getDriverPhone(driver) {
   return String(driver?.phone ?? "").trim();
 }
 
+function formatPaymentMoney(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toLocaleString("ar-SA") : "—";
+}
+
+/** متبقي العمولة بعد المدفوع سابقاً + دفعة النموذج الحالية */
+function commissionRemaining(commission, paidSoFar, paidThisTime = 0) {
+  const cap = Number(commission) || 0;
+  const prior = Number(paidSoFar) || 0;
+  const chunk = Number(paidThisTime) || 0;
+  return Math.max(0, cap - prior - chunk);
+}
+
 function matchesDriverSearch(driver, query, labelFn = getDriverName) {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const name = labelFn(driver).toLowerCase();
-  const phone = getDriverPhone(driver).replace(/\s/g, "");
-  const qDigits = q.replace(/\s/g, "");
-  return name.includes(q) || (qDigits && phone.includes(qDigits));
+  return name.includes(q) || phonesMatchSearch(getDriverPhone(driver), q);
 }
 
 function DriverSearchSelect({
@@ -182,7 +196,7 @@ function DriverSearchSelect({
           type="button"
           onMouseDown={(e) => {
             e.preventDefault();
-            onAddDriver?.();
+            onAddDriver?.(query);
           }}
           className="shrink-0 px-3 py-2 rounded-xl border border-[#c9a84c] text-[#c9a84c] text-xs font-bold hover:bg-amber-50 transition-colors whitespace-nowrap"
         >
@@ -207,9 +221,7 @@ function TripSenderFields({
   tripDriverAccount,
   isSubmitting,
 }) {
-  const fromAccountValue = useOtherSender
-    ? accountNumber
-    : accountNumber || tripDriverAccount || "";
+  const fromAccountValue = useOtherSender ? accountNumber : (tripDriverAccount || "");
 
   return (
     <>
@@ -257,14 +269,14 @@ function TripSenderFields({
         )}
       </ModalField>
 
-      <ModalField label="رقم الحساب" hint="من حساب المرسل (from account)" required={useOtherSender}>
+      <ModalField label="الآيبان" hint="من حساب المرسل (from account)" required={useOtherSender}>
         <input
           type="text"
           value={fromAccountValue}
           onChange={(e) => onAccountNumberChange(e.target.value)}
           readOnly={!useOtherSender}
           className={useOtherSender ? modalInputClass : readOnlyInputClass}
-          placeholder={useOtherSender ? "رقم حساب المرسل" : "—"}
+          placeholder={useOtherSender ? "آيبان المرسل" : "—"}
           disabled={isSubmitting}
           dir="ltr"
         />
@@ -322,10 +334,12 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
   const [driversLoading, setDriversLoading] = useState(false);
   const [banksLoading, setBanksLoading] = useState(false);
   const [showAddDriver, setShowAddDriver] = useState(false);
+  const [addDriverPhone, setAddDriverPhone] = useState("");
   const [useOtherSender, setUseOtherSender] = useState(false);
   const [assignedDriver, setAssignedDriver] = useState(null);
   const [brokerWithdrawRows, setBrokerWithdrawRows] = useState([]);
   const [refundEditRows, setRefundEditRows] = useState([]);
+  const [commissionPaidSoFar, setCommissionPaidSoFar] = useState(0);
   const pendingDriverSelectRef = useRef(null);
   const wasOpenRef = useRef(false);
 
@@ -334,6 +348,25 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
   const isBankTransfer = isOurAccount && formData.transfer_method === "تحويل بنكي";
   const isCash = isOurAccount && formData.transfer_method === "كاش";
   const isPaymentGateway = isOurAccount && formData.transfer_method === "بوابة دفع";
+
+  const remainingAfterThisPayment = useMemo(
+    () =>
+      commissionRemaining(
+        formData.our_commission,
+        commissionPaidSoFar,
+        formData.amount_paid,
+      ),
+    [formData.our_commission, commissionPaidSoFar, formData.amount_paid],
+  );
+  const fullyPaid =
+    formData.amount_paid !== ""
+    && remainingAfterThisPayment <= 0;
+  const showNextPaymentFields =
+    !formData.is_settlement
+    && !fullyPaid
+    && remainingAfterThisPayment > 0
+    && Number(formData.next_payment_amount || remainingAfterThisPayment) > 0;
+  const showSettlement = !fullyPaid;
 
   const loadDrivers = useCallback(async (signal) => {
     setDriversLoading(true);
@@ -377,8 +410,14 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
             sender_driver_id:
               p.sender_driver_id || (driverId != null ? String(driverId) : ""),
           }));
+          setCommissionPaidSoFar(
+            Number(trip?.amount_paid ?? trip?.paid_amount ?? 0) || 0,
+          );
         })
-        .catch(() => setAssignedDriver(null));
+        .catch(() => {
+          setAssignedDriver(null);
+          setCommissionPaidSoFar(0);
+        });
     } else {
       setAssignedDriver(null);
     }
@@ -410,6 +449,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       setFormData(createEmptyForm(seed));
       setUseOtherSender(false);
       setAssignedDriver(null);
+      setCommissionPaidSoFar(0);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, tripId, tripTotalPrice]);
@@ -428,13 +468,38 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
 
   useEffect(() => {
     if (!isOpen || !resolvedAssignedDriver) return;
-    const banking = getDriverBankingData(resolvedAssignedDriver);
-    setFormData((current) => ({
-      ...current,
-      driver_balance: String(banking.balance),
-      driver_banking_status: bankingStatusFromBalance(banking.balance),
-    }));
-  }, [isOpen, resolvedAssignedDriver]);
+    let cancelled = false;
+    const driverId = resolvedAssignedDriver.id;
+
+    const applyBalance = (driver) => {
+      if (cancelled || !driver) return;
+      const banking = getDriverBankingData(driver);
+      setFormData((current) => ({
+        ...current,
+        driver_balance: String(banking.balance),
+        driver_banking_status: banking.bankingStatus,
+      }));
+    };
+
+    applyBalance(resolvedAssignedDriver);
+
+    fetchDriverById(driverId)
+      .then((fresh) => {
+        if (cancelled || !fresh) return;
+        const merged = mergeDriverFinancialFields(resolvedAssignedDriver, fresh);
+        setDrivers((prev) =>
+          prev.map((d) =>
+            String(d.id) === String(driverId) ? mergeDriverFinancialFields(d, fresh) : d,
+          ),
+        );
+        applyBalance(merged);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, resolvedAssignedDriver?.id]);
 
   const selectedRecipient = useMemo(() => {
     const pool =
@@ -494,11 +559,9 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         (method === "تحويل بنكي" || method === "بوابة دفع" || method === "كاش"));
     if (!needsTripSender) return;
     const id = String(resolvedAssignedDriver.id);
-    const account = getDriverBankAccount(resolvedAssignedDriver) || "";
     setFormData((p) => ({
       ...p,
       sender_driver_id: id,
-      account_number: account || p.account_number,
       custom_sender_name: "",
     }));
   }, [
@@ -520,8 +583,9 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     }));
   };
 
-  const openAddDriver = (onSelect) => {
+  const openAddDriver = (onSelect, phoneQuery = "") => {
     pendingDriverSelectRef.current = onSelect;
+    setAddDriverPhone(String(phoneQuery ?? "").trim());
     setShowAddDriver(true);
   };
 
@@ -541,6 +605,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       if (createdId && selectFn) selectFn(createdId);
     } finally {
       pendingDriverSelectRef.current = null;
+      setAddDriverPhone("");
       setShowAddDriver(false);
     }
   };
@@ -667,7 +732,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         return false;
       }
       if (!formData.account_number?.trim()) {
-        toast.error("أدخل رقم حساب المرسل");
+        toast.error("أدخل آيبان المرسل");
         return false;
       }
       return true;
@@ -677,7 +742,7 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       return false;
     }
     if (!tripDriverAccount && !formData.account_number?.trim()) {
-      toast.error("لا يوجد رقم حساب مسجّل لسائق الرحلة");
+      toast.error("لا يوجد آيبان مسجّل لسائق الرحلة");
       return false;
     }
     return true;
@@ -699,6 +764,16 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       return;
     }
     if (!formData.amount_paid || isSubmitting) return;
+
+    const commissionCap = Number(formData.our_commission) || 0;
+    const paidNum = Number(formData.amount_paid) || 0;
+    const totalPaidAfter = commissionPaidSoFar + paidNum;
+    if (commissionCap > 0 && totalPaidAfter > commissionCap + 0.009) {
+      toast.error(
+        `مجموع المدفوع (${formatPaymentMoney(totalPaidAfter)} ر.س) يتجاوز عمولتنا (${formatPaymentMoney(commissionCap)} ر.س)`,
+      );
+      return;
+    }
 
     if (!formData.recipient_type) {
       toast.error("اختر نوع المستلم");
@@ -768,10 +843,9 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       }
     }
 
-    let senderAccount = formData.account_number?.trim() || "";
-    if (!useOtherSender && !senderAccount && tripDriverAccount) {
-      senderAccount = tripDriverAccount;
-    }
+    let senderAccount = useOtherSender
+      ? (formData.account_number?.trim() || "")
+      : (tripDriverAccount || "");
     const recipientAccount = isCash
       ? formData.cash_recipient_name.trim()
       : isOtherRecipient
@@ -792,6 +866,9 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
       recipient_name: isOtherRecipient
         ? (selectedRecipient ? getDriverName(selectedRecipient) : undefined)
         : formData.cash_recipient_name || undefined,
+      next_payment_date: formData.is_settlement || !showNextPaymentFields ? "" : formData.next_payment_date,
+      next_payment_amount: formData.is_settlement || !showNextPaymentFields ? "" : formData.next_payment_amount,
+      is_settlement: showSettlement && Boolean(formData.is_settlement),
     };
 
     if (isOurAccount) {
@@ -807,8 +884,13 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
     } else if (isBalanceRecipient) {
       const assignDriverId =
         resolvedAssignedDriver?.id != null ? String(resolvedAssignedDriver.id) : "";
+      const driverWalletAccount = resolvedAssignedDriver
+        ? getDriverBankAccount(resolvedAssignedDriver)
+        : "";
       payload.sender_name = resolveSenderName() || undefined;
       payload.driver_id = assignDriverId || undefined;
+      payload.to_account = driverWalletAccount || undefined;
+      payload.recipient_account = driverWalletAccount || undefined;
       payload.wallet_balance = formData.driver_balance;
       payload.banking_status = formData.driver_banking_status;
       payload.driver_banking_status = formData.driver_banking_status;
@@ -840,7 +922,17 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         ? String(resolvedAssignedDriver.id)
         : null;
     try {
-      const json = await addTripPayment(tripId, payload);
+      const actor = await fetchApiActorContext();
+      if (!actor.sales_id) {
+        toast.error("لا يمكن تحديد الموظف — سجّل الدخول مرة أخرى");
+        return;
+      }
+      const json = await addTripPayment(tripId, {
+        ...payload,
+        sales_id: actor.sales_id,
+        sale_id: actor.sales_id,
+        account_id: actor.account_id ?? undefined,
+      });
 
       if (balanceDriverId) {
         let balanceToStore = extractWalletBalanceFromResponse(json);
@@ -934,20 +1026,84 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
             />
           </ModalField>
 
-          <ModalField label="المبلغ المدفوع" required>
+          <ModalField
+            label="عمولتنا"
+            hint={formData.our_commission ? "الحد الأقصى للمدفوع من العمولة" : "يُحمّل من الرحلة عند الإرسال"}
+          >
+            <input
+              type="number"
+              placeholder="عمولة الرحلة"
+              value={formData.our_commission}
+              onChange={(e) => {
+                const commission = e.target.value;
+                setFormData((p) => {
+                  const cap = Number(commission) || 0;
+                  const remaining = commissionRemaining(
+                    cap,
+                    commissionPaidSoFar,
+                    p.amount_paid,
+                  );
+                  return {
+                    ...p,
+                    our_commission: commission,
+                    next_payment_amount:
+                      p.amount_paid !== "" && cap > 0 ? String(remaining) : p.next_payment_amount,
+                  };
+                });
+              }}
+              className={modalInputClass}
+              disabled={isSubmitting}
+            />
+          </ModalField>
+
+          {(Number(formData.our_commission) > 0 || commissionPaidSoFar > 0) && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-100 px-3 py-2.5 text-right">
+                <p className="text-[10px] font-medium text-emerald-800/90">مدفوع سابقاً (من العمولة)</p>
+                <p className="text-sm font-bold text-emerald-900 tabular-nums mt-0.5" dir="ltr">
+                  {formatPaymentMoney(commissionPaidSoFar)}
+                  <span className="text-[10px] font-semibold text-emerald-800/80 mr-1">ر.س</span>
+                </p>
+              </div>
+              <div className="rounded-xl bg-amber-50 border border-amber-100 px-3 py-2.5 text-right">
+                <p className="text-[10px] font-medium text-amber-900/90">المتبقي من العمولة</p>
+                <p className="text-sm font-bold text-amber-950 tabular-nums mt-0.5" dir="ltr">
+                  {formatPaymentMoney(
+                    commissionRemaining(
+                      formData.our_commission,
+                      commissionPaidSoFar,
+                      formData.amount_paid,
+                    ),
+                  )}
+                  <span className="text-[10px] font-semibold text-amber-900/80 mr-1">ر.س</span>
+                </p>
+              </div>
+            </div>
+          )}
+
+          <ModalField
+            label="المبلغ المدفوع"
+            required
+            hint="دفعة هذه المرة من العمولة — وليس من السعر الكلي"
+          >
             <input
               type="number"
               required
-              placeholder="ادخل المبلغ"
+              placeholder="مبلغ الدفعة الحالية"
               value={formData.amount_paid}
               onChange={(e) => {
                 const paid = e.target.value;
-                const total = Number(formData.total_price) || 0;
-                const remaining = Math.max(0, total - (Number(paid) || 0));
+                const commission = Number(formData.our_commission) || 0;
+                const remaining = commissionRemaining(
+                  commission,
+                  commissionPaidSoFar,
+                  paid,
+                );
                 setFormData((p) => ({
                   ...p,
                   amount_paid: paid,
-                  next_payment_amount: paid !== "" && total > 0 ? String(remaining) : p.next_payment_amount,
+                  next_payment_amount:
+                    paid !== "" && commission > 0 ? String(remaining) : p.next_payment_amount,
                 }));
               }}
               className={modalInputClass}
@@ -1029,9 +1185,14 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
                 <ModalField label="بيانات البنك المستلم" required>
                   <BankReadOnlyFields
                     bank={selectedBank}
+                    banks={getActiveBanks(banks)}
                     loading={banksLoading}
                     inputClass={modalInputClass}
                     readOnlyInputClass={readOnlyInputClass}
+                    disabled={isSubmitting}
+                    onBankChange={(next) => {
+                      setFormData((prev) => ({ ...prev, ...applyBankSelection(next) }));
+                    }}
                   />
                 </ModalField>
               )}
@@ -1179,43 +1340,67 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
           )}
 
           <div className="space-y-3">
-            <div className="flex items-end gap-3">
-              <label className="text-xs font-semibold text-gray-600 whitespace-nowrap pb-2.5 shrink-0">
-                الدفعة القادمة
-              </label>
-              <div className="flex-1 min-w-0">
-                <DateField
-                  value={formData.next_payment_date}
-                  onChange={(v) => set("next_payment_date", v)}
+            {showNextPaymentFields && (
+              <>
+                <div className="flex items-end gap-3">
+                  <label className="text-xs font-semibold text-gray-600 whitespace-nowrap pb-2.5 shrink-0">
+                    الدفعة القادمة
+                  </label>
+                  <div className="flex-1 min-w-0">
+                    <DateField
+                      value={formData.next_payment_date}
+                      onChange={(v) => set("next_payment_date", v)}
+                      disabled={isSubmitting}
+                    />
+                  </div>
+                </div>
+                <ModalField label="مبلغ الدفعة القادمة">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="ادخل مبلغ الدفعة القادمة"
+                    value={formData.next_payment_amount}
+                    onChange={(e) => set("next_payment_amount", e.target.value)}
+                    className={modalInputClass}
+                    disabled={isSubmitting}
+                    dir="ltr"
+                  />
+                </ModalField>
+              </>
+            )}
+            {showSettlement && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormData((p) => {
+                      const next = !p.is_settlement;
+                      return {
+                        ...p,
+                        is_settlement: next,
+                        ...(next
+                          ? { next_payment_date: "", next_payment_amount: "" }
+                          : {}),
+                      };
+                    });
+                  }}
                   disabled={isSubmitting}
-                />
-              </div>
-            </div>
-            <ModalField label="مبلغ الدفعة القادمة">
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="ادخل مبلغ الدفعة القادمة"
-                value={formData.next_payment_amount}
-                onChange={(e) => set("next_payment_amount", e.target.value)}
-                className={modalInputClass}
-                disabled={isSubmitting}
-                dir="ltr"
-              />
-            </ModalField>
-            <button
-              type="button"
-              onClick={() => set("is_settlement", !formData.is_settlement)}
-              disabled={isSubmitting}
-              className={`w-full rounded-xl py-2.5 text-sm font-bold transition-all disabled:opacity-50 ${
-                formData.is_settlement
-                  ? "bg-[#c9a84c] text-white shadow-sm"
-                  : "border border-gray-200 text-gray-700 hover:bg-gray-50"
-              }`}
-            >
-              تسوية
-            </button>
+                  className={`w-full rounded-xl py-2.5 text-sm font-bold transition-all disabled:opacity-50 ${
+                    formData.is_settlement
+                      ? "bg-[#c9a84c] text-white shadow-sm"
+                      : "border border-gray-200 text-gray-700 hover:bg-gray-50"
+                  }`}
+                >
+                  تسوية
+                </button>
+                {formData.is_settlement && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 text-right">
+                    التسوية تغلق المتبقي على الرحلة — حتى لو الدفعة الحالية أقل من الباقي، مش هيبقى فيه دفعات لاحقة.
+                  </p>
+                )}
+              </>
+            )}
           </div>
 
           <ModalField label="ملاحظات" hint="اختياري">
@@ -1243,9 +1428,11 @@ export default function AddPaymentModal({ isOpen, onClose, tripId, tripTotalPric
         isOpen={showAddDriver}
         onClose={() => {
           setShowAddDriver(false);
+          setAddDriverPhone("");
           pendingDriverSelectRef.current = null;
         }}
         driverData={null}
+        initialPhone={addDriverPhone}
         onSaved={handleDriverCreated}
         onToast={(type, message) => toast[type](message)}
         stackAbove

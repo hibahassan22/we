@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import RoleSelector from "./RoleSelector.jsx";
-import { findSalesByEmail } from "../../services/salesService.js";
+import PasswordStrengthMeter, { PasswordStrengthBadge } from "../ui/PasswordStrengthMeter.jsx";
+import { findSalesByEmail, extractSalePassword } from "../../services/salesService.js";
 import { getDefaultRoleId, resolveApiRoleId } from "../../lib/roleUtils.js";
 import { sanitizeUserPhoneInput, validateUserPhone } from "../../lib/phoneValidation.js";
 
@@ -21,6 +23,7 @@ export default function SalesUserForm({
   loading = false,
 }) {
   const fallbackRole = defaultRoleId ?? getDefaultRoleId(roles);
+  const initialId = String(initial?.uid ?? initial?.id ?? "");
   const [form, setForm] = useState({
     fullName: "",
     email: "",
@@ -28,6 +31,8 @@ export default function SalesUserForm({
     password: "",
     role: "",
   });
+  const [showPassword, setShowPassword] = useState(false);
+  const [originalPassword, setOriginalPassword] = useState("");
 
   useEffect(() => {
     if (!roles.length) return;
@@ -47,22 +52,47 @@ export default function SalesUserForm({
   }, [roles, fallbackRole]);
 
   useEffect(() => {
-    if (mode === "edit" && initial) {
-      setForm({
-        fullName: initial.fullName ?? "",
-        email: initial.email ?? "",
-        phone: initial.phone ?? "",
-        role: initial.role ?? fallbackRole,
-      });
-    }
-  }, [mode, initial, fallbackRole]);
+    if (mode !== "edit" || !initial) return;
+    const pass = extractSalePassword(initial);
+    setOriginalPassword(pass);
+    setShowPassword(false);
+    setForm({
+      fullName: initial.fullName ?? initial.name ?? "",
+      email: initial.email ?? "",
+      phone: initial.phone ?? "",
+      password: pass,
+      role: initial.role ?? fallbackRole,
+    });
+  }, [mode, initialId, fallbackRole]);
+
+  // لو الباسورد جه بعد تحميل GET /sales/{id}
+  useEffect(() => {
+    if (mode !== "edit") return;
+    const pass = extractSalePassword(initial);
+    if (!pass) return;
+    setOriginalPassword((prev) => prev || pass);
+    setForm((p) => {
+      if (p.password && originalPassword && p.password !== originalPassword) return p;
+      if (p.password === pass) return p;
+      if (p.password && !originalPassword) return p;
+      return { ...p, password: pass };
+    });
+  }, [mode, initial, originalPassword]);
 
   const set = (key, val) => setForm((p) => ({ ...p, [key]: val }));
 
   const emailConflict = useMemo(() => {
-    if (mode !== "create" || !form.email.trim()) return null;
-    return findSalesByEmail(existingSales, form.email);
-  }, [mode, form.email, existingSales]);
+    if (!form.email.trim()) return null;
+    const found = findSalesByEmail(existingSales, form.email);
+    if (!found) return null;
+    if (mode === "edit") {
+      const currentId = String(initial?.uid ?? initial?.id ?? "").trim();
+      const foundId = String(found.id ?? found.uid ?? "").trim();
+      if (currentId && foundId && currentId === foundId) return null;
+    }
+    if (mode === "create") return found;
+    return found;
+  }, [mode, form.email, existingSales, initial?.uid, initial?.id]);
 
   const selectedRoleId = useMemo(
     () => resolveApiRoleId(form.role, roles),
@@ -72,15 +102,27 @@ export default function SalesUserForm({
   const phoneInvalid = form.phone.length > 0 && !phoneValidation.valid;
   const roleInvalid = mode === "create" && rolesReady && roles.length > 0 && !selectedRoleId;
 
-  const passwordInvalid = mode === "create" && form.password.length > 0 && form.password.length < 8;
+  const passwordInvalid = form.password.length > 0 && form.password.length < 8;
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (emailConflict) return;
     if (!phoneValidation.valid) return;
     if (mode === "create" && form.password.length < 8) return;
+    if (passwordInvalid) return;
     if (mode === "create" && rolesReady && roles.length > 0 && !selectedRoleId) return;
-    onSubmit({ ...form, role: String(selectedRoleId ?? form.role), phone: phoneValidation.normalized ?? form.phone });
+
+    const nextPassword =
+      mode === "edit" && form.password.trim() === String(originalPassword ?? "").trim()
+        ? ""
+        : form.password;
+
+    onSubmit({
+      ...form,
+      password: nextPassword,
+      role: String(selectedRoleId ?? form.role),
+      phone: phoneValidation.normalized ?? form.phone,
+    });
   };
 
   return (
@@ -107,7 +149,7 @@ export default function SalesUserForm({
             dir="ltr"
             className={`${inputCls} ${emailConflict ? "border-red-300 focus:border-red-400" : ""}`}
             required
-            disabled={loading || mode === "edit"}
+            disabled={loading}
           />
           {emailConflict && (
             <p className="text-[11px] text-red-600 text-right">
@@ -117,26 +159,46 @@ export default function SalesUserForm({
         </div>
       </div>
 
-      {mode === "create" && (
-        <div className="space-y-1.5">
-          <label className="text-xs text-gray-500 block text-right">كلمة المرور</label>
+      <div className="space-y-1.5">
+        <label className="text-xs text-gray-500 block text-right">
+          {mode === "create" ? "كلمة المرور" : "كلمة المرور (اختياري)"}
+        </label>
+        <div className="relative">
           <input
-            type="password"
+            type={showPassword ? "text" : "password"}
             value={form.password}
             onChange={(e) => set("password", e.target.value)}
-            placeholder="8 أحرف على الأقل"
+            placeholder={mode === "create" ? "8 أحرف على الأقل" : "اتركها فارغة إن لم تُرد التغيير"}
             dir="ltr"
-            className={`${inputCls} ${passwordInvalid ? "border-red-300 focus:border-red-400" : ""}`}
-            required
-            minLength={8}
+            className={`${inputCls} pl-24 ${passwordInvalid ? "border-red-300 focus:border-red-400" : ""}`}
+            required={mode === "create"}
+            minLength={mode === "create" ? 8 : undefined}
             disabled={loading}
             autoComplete="new-password"
           />
-          {passwordInvalid && (
-            <p className="text-[11px] text-red-600 text-right">كلمة المرور يجب أن تكون 8 أحرف على الأقل</p>
-          )}
+          <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
+            <PasswordStrengthBadge password={form.password} />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="text-gray-400 hover:text-gray-600"
+              title={showPassword ? "إخفاء" : "إظهار"}
+              tabIndex={-1}
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
-      )}
+        <PasswordStrengthMeter password={form.password} />
+        {passwordInvalid && (
+          <p className="text-[11px] text-red-600 text-right">كلمة المرور يجب أن تكون 8 أحرف على الأقل</p>
+        )}
+        {mode === "edit" && !form.password && !originalPassword && (
+          <p className="text-[11px] text-gray-400 text-right">
+            كلمة المرور الحالية غير متوفرة — أدخل كلمة جديدة فقط إذا أردت تغييرها
+          </p>
+        )}
+      </div>
 
       <div className={gridCls}>
         <div className="space-y-1.5">
@@ -199,8 +261,9 @@ export default function SalesUserForm({
           disabled={
             loading
             || !rolesReady
-            || (mode === "create" && !!emailConflict)
+            || !!emailConflict
             || !phoneValidation.valid
+            || passwordInvalid
             || (mode === "create" && form.password.length < 8)
             || (mode === "create" && roleInvalid)
           }

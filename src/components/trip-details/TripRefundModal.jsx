@@ -3,7 +3,11 @@ import { Wallet, Landmark, Users } from "lucide-react";
 import { useToast } from "../../lib/toast";
 import AppModal, { ModalField, ModalActions, modalInputClass } from "../ui/AppModal";
 import { REFUND_METHOD_API, REFUND_METHOD_OPTIONS } from "../../lib/refundMethods.js";
-import { processRefund } from "../../services/refundService";
+import {
+  assertNoPendingTripRefund,
+  PENDING_TRIP_REFUND_MESSAGE,
+  processRefund,
+} from "../../services/refundService";
 
 const METHOD_ICONS = {
   [REFUND_METHOD_API.company_account]: { icon: Landmark, color: "text-blue-500", bg: "bg-blue-50" },
@@ -28,6 +32,8 @@ export default function TripRefundModal({
   amountPaid,
   tripPrice,
   onSuccess,
+  blocked = false,
+  blockedMessage = PENDING_TRIP_REFUND_MESSAGE,
 }) {
   const toast = useToast();
   const [method, setMethod] = useState(null);
@@ -44,6 +50,10 @@ export default function TripRefundModal({
   }, [isOpen, tripId]);
 
   const handleSubmit = async () => {
+    if (blocked) {
+      toast.error(blockedMessage);
+      return;
+    }
     if (!driverId) {
       toast.error("لا يوجد سائق مرتبط بهذه الرحلة");
       return;
@@ -65,6 +75,7 @@ export default function TripRefundModal({
 
     setIsSubmitting(true);
     try {
+      await assertNoPendingTripRefund(tripId);
       const json = await processRefund({
         tripId,
         refundMethod: method,
@@ -90,6 +101,11 @@ export default function TripRefundModal({
       isSubmitting={isSubmitting}
       size="md"
     >
+      {blocked ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 text-right">
+          {blockedMessage}
+        </div>
+      ) : (
       <div className="space-y-4">
         <div className="grid gap-2.5">
           {REFUND_METHOD_OPTIONS.map((m) => {
@@ -173,6 +189,7 @@ export default function TripRefundModal({
           </>
         )}
       </div>
+      )}
 
       <div className="mt-5">
         <ModalActions
@@ -180,7 +197,7 @@ export default function TripRefundModal({
           onPrimary={handleSubmit}
           onSecondary={onClose}
           isSubmitting={isSubmitting}
-          primaryDisabled={!method || !amount}
+          primaryDisabled={blocked || !method || !amount}
         />
       </div>
     </AppModal>

@@ -111,14 +111,15 @@ export const PERMISSION_MODULES = [
   },
   {
     id: "permissions",
-    name: "الصلاحيات والأدوار",
+    name: "الصلاحيات",
     icon: "🔐",
     iconBg: "bg-amber-100",
     permissions: [
-      perm(PERMISSIONS.PERMISSIONS_READ),
-      perm(PERMISSIONS.PERMISSIONS_EDIT),
-      perm(PERMISSIONS.ROLES_READ),
-      perm(PERMISSIONS.ROLES_EDIT),
+      perm(PERMISSIONS.ROLE_ADD),
+      perm(PERMISSIONS.ROLE_UPDATE),
+      perm(PERMISSIONS.PERMISSIONS_DETAILS),
+      perm(PERMISSIONS.PERMISSIONS_ACTIVATE_ALL),
+      perm(PERMISSIONS.ROLE_DELETE),
     ],
   },
   {
@@ -195,15 +196,15 @@ export const PERMISSION_MODULES = [
   },
   {
     id: "accounts_nav",
-    name: "الأكاونتات",
+    name: "الاكونتات",
     icon: "🏦",
     iconBg: "bg-emerald-100",
     permissions: [
       perm(PERMISSIONS.ACCOUNTS_NAV),
       perm(PERMISSIONS.ACCOUNT_ADD),
       perm(PERMISSIONS.ACCOUNT_EDIT),
-      perm(PERMISSIONS.ACCOUNT_DELETE),
       perm(PERMISSIONS.ACCOUNT_DETAILS),
+      perm(PERMISSIONS.ACCOUNT_DELETE),
     ],
   },
   {

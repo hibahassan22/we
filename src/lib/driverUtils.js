@@ -1,4 +1,4 @@
-/** رقم حساب السائق — يفضّل bank_account_number ثم الآيبان */
+/** آيبان السائق — يفضّل iban ثم رقم الحساب كـ fallback قديم */
 export function getDriverBankAccount(driver) {
-  return driver?.bank_account_number || driver?.iban || driver?.account_number || "";
+  return String(driver?.iban || driver?.bank_account_number || driver?.account_number || "").trim();
 }

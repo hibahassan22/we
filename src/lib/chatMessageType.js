@@ -1,4 +1,4 @@
-const CHAT_TYPES = new Set(["message", "image", "audio", "url"]);
+const CHAT_TYPES = new Set(["message", "image", "audio", "url", "payment"]);
 
 const MAP_LINK_RE = /https?:\/\/(?:www\.)?(?:google\.[^/\s]+\/maps\S+|maps\.google\.[^/\s]+\S*|maps\.app\.goo\.gl\/\S+|goo\.gl\/maps\/\S+)/i;
 

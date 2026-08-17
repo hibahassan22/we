@@ -21,6 +21,7 @@ export function usePermissions() {
   }, [policy]);
   const canAny = useCallback((perms = []) => policy.canAny(perms), [policy]);
   const canRoute = useCallback((pathname) => policy.canRoute(pathname), [policy]);
+  const canSidebarRoute = useCallback((pathname) => policy.canSidebarRoute(pathname), [policy]);
 
   return {
     role,
@@ -31,6 +32,7 @@ export function usePermissions() {
     canId,
     canAny,
     canRoute,
+    canSidebarRoute,
     access: policy,
   };
 }

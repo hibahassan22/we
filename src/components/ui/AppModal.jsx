@@ -14,6 +14,7 @@ import { X, Loader2 } from "lucide-react";
  *   size            {'sm'|'md'|'lg'|'xl'|'2xl'?}
  *   closeOnBackdrop {boolean?}
  *   bodyScroll      {boolean?}  — false يمنع سكرول جسم المودال (للشات)
+ *   mobileFullHeight {boolean?} — على الموبايل: ملء الشاشة تقريباً (للشات)
  *   children        {ReactNode}
  *   footer          {ReactNode?}
  */
@@ -34,6 +35,7 @@ export default function AppModal({
   size = "md",
   closeOnBackdrop,
   bodyScroll = true,
+  mobileFullHeight = false,
   zIndex = 9999,
   children,
   footer,
@@ -105,7 +107,10 @@ export default function AppModal({
       />
 
       <div
-        className="absolute inset-0 flex items-center justify-center p-4 sm:p-6 pointer-events-none"
+        className={
+          "absolute inset-0 flex items-center justify-center p-4 sm:p-6 pointer-events-none "
+          + (mobileFullHeight ? "max-lg:items-stretch max-lg:p-0" : "")
+        }
         role="dialog"
         aria-modal="true"
         aria-labelledby="app-modal-title"
@@ -113,10 +118,20 @@ export default function AppModal({
       >
         <div
           ref={panelRef}
-          className={`pointer-events-auto w-full ${SIZE_CLASS[size] ?? SIZE_CLASS.md} animate-modal-in`}
+          className={
+            `pointer-events-auto w-full ${SIZE_CLASS[size] ?? SIZE_CLASS.md} animate-modal-in `
+            + (mobileFullHeight ? "max-lg:max-w-none max-lg:flex max-lg:flex-col max-lg:h-full max-lg:min-h-0" : "")
+          }
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="bg-white rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.18),0_0_0_1px_rgba(0,0,0,0.04)] flex flex-col max-h-[min(90vh,720px)] overflow-hidden">
+          <div
+            className={
+              "bg-white rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.18),0_0_0_1px_rgba(0,0,0,0.04)] flex flex-col max-h-[min(90vh,720px)] overflow-hidden "
+              + (mobileFullHeight
+                ? "max-lg:rounded-none max-lg:max-h-none max-lg:h-full max-lg:shadow-none"
+                : "")
+            }
+          >
 
             {/* Header */}
             <div className="relative shrink-0">
@@ -157,7 +172,13 @@ export default function AppModal({
                   </div>
                 </div>
               )}
-              <div className={`p-5 sm:p-6 ${bodyScroll ? "" : "h-full overflow-hidden"} ${isSubmitting ? "pointer-events-none select-none" : ""}`}>
+              <div
+                className={
+                  `${mobileFullHeight ? "p-2 sm:p-6" : "p-5 sm:p-6"} `
+                  + `${bodyScroll ? "" : "h-full min-h-0 overflow-hidden flex flex-col"} `
+                  + `${isSubmitting ? "pointer-events-none select-none" : ""}`
+                }
+              >
                 {children}
               </div>
             </div>
@@ -190,6 +211,34 @@ export function ModalField({ label, required, hint, children, className = "" }) 
 
 export const modalInputClass =
   "w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm text-gray-800 text-right placeholder-gray-300 bg-white transition-colors focus:border-[#c9a84c] focus:outline-none focus:ring-2 focus:ring-[#c9a84c]/20 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-gray-50";
+
+/** حقل تاريخ — النقر في أي مكان يفتح التقويم (ليس أيقونة المتصفح فقط) */
+export const modalDateInputClass =
+  `${modalInputClass} cursor-pointer relative [color-scheme:light] [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0`;
+
+function openDatePicker(e) {
+  const el = e.currentTarget;
+  if (el.disabled) return;
+  try {
+    el.showPicker?.();
+  } catch {
+    /* بعض المتصفحات ترفض showPicker خارج gesture */
+  }
+}
+
+export function DateModalInput({ className = "", onClick, ...props }) {
+  return (
+    <input
+      type="date"
+      className={`${modalDateInputClass} ${className}`.trim()}
+      onClick={(e) => {
+        openDatePicker(e);
+        onClick?.(e);
+      }}
+      {...props}
+    />
+  );
+}
 
 export function ModalActions({
   primaryLabel,

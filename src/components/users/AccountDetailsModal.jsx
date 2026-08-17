@@ -5,8 +5,10 @@ import AccountWizardForm from "./AccountWizardForm.jsx";
 import { getRoleLabel } from "../../lib/roleUtils.js";
 import { formatAccountPhone, enrichUserWithAccount } from "../../services/accountRegistryService.js";
 import { salesRecordToUser } from "../../services/salesService.js";
-import { normalizeSaudiPhoneForInputFiveStart } from "../../lib/phoneValidation.js";
+import { normalizeAccountPhoneForInput } from "../../lib/phoneValidation.js";
 import { useToast } from "../../lib/toast.jsx";
+import PasswordDisplay from "../ui/PasswordDisplay.jsx";
+import { extractSalePassword } from "../../services/salesService.js";
 import {
   createAccountReplacement,
   updateAccountReplacement,
@@ -15,6 +17,7 @@ import {
   fetchReplacementsForAccountMembers,
   mapReplacementToUiRow,
   resolveReplacementDisplay,
+  isReplacementExpired,
 } from "../../services/accountReplacementsService.js";
 
 /** datetime input يفتح الكالندر بالضغط على أي حتة فيه */
@@ -57,7 +60,7 @@ function UserSearchInput({ users = [], value, selected, onChange, onSelect, disa
 
   const filtered = useMemo(() => {
     const term = String(value ?? "").trim().toLowerCase();
-    if (!term) return users.slice(0, 8);
+    if (!term) return users.slice(0, 30);
     const digits = term.replace(/\D/g, "");
     return users
       .filter((u) => {
@@ -66,7 +69,7 @@ function UserSearchInput({ users = [], value, selected, onChange, onSelect, disa
         const phone = String(u.phone ?? "").replace(/\D/g, "");
         return name.includes(term) || email.includes(term) || (digits && phone.includes(digits));
       })
-      .slice(0, 8);
+      .slice(0, 30);
   }, [users, value]);
 
   useEffect(() => {
@@ -87,33 +90,37 @@ function UserSearchInput({ users = [], value, selected, onChange, onSelect, disa
           if (selected) onSelect(null);
         }}
         onFocus={() => !disabled && setOpen(true)}
-        placeholder="ابحث في المستخدمين..."
+        placeholder="اختر البديل..."
         className="w-full h-10 border border-gray-200 rounded-xl px-3 text-sm text-right focus:border-[#c9a84c] focus:outline-none bg-white"
         disabled={disabled}
         autoComplete="off"
       />
-      {open && !disabled && filtered.length > 0 && (
+      {open && !disabled && (
         <ul className="absolute z-40 mt-1 w-full max-h-44 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg py-1">
-          {filtered.map((u) => (
-            <li key={u.uid ?? u.id}>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onSelect(u);
-                  onChange(u.fullName || u.name || "");
-                  setOpen(false);
-                }}
-                className="w-full px-3 py-2 text-sm text-right hover:bg-amber-50 text-gray-700"
-              >
-                <span className="block font-medium">{u.fullName || u.name || "—"}</span>
-                <span className="block text-[11px] text-gray-400" dir="ltr">
-                  {u.phone || "—"}
-                  {u.email ? ` · ${u.email}` : ""}
-                </span>
-              </button>
-            </li>
-          ))}
+          {filtered.length === 0 ? (
+            <li className="px-3 py-2 text-xs text-gray-400 text-right">لا توجد نتائج</li>
+          ) : (
+            filtered.map((u) => (
+              <li key={u.uid ?? u.id}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onSelect(u);
+                    onChange(u.fullName || u.name || "");
+                    setOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-sm text-right hover:bg-amber-50 text-gray-700"
+                >
+                  <span className="block font-medium">{u.fullName || u.name || "—"}</span>
+                  <span className="block text-[11px] text-gray-400" dir="ltr">
+                    {u.phone || "—"}
+                    {u.email ? ` · ${u.email}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))
+          )}
         </ul>
       )}
     </div>
@@ -141,6 +148,7 @@ export default function AccountDetailsModal({
   const [showAssign, setShowAssign] = useState(false);
   const [assignAccountUserId, setAssignAccountUserId] = useState("");
   const [assignSubstitute, setAssignSubstitute] = useState("");
+  const [substituteQuery, setSubstituteQuery] = useState("");
   const [assignFromDate, setAssignFromDate] = useState("");
   const [assignToDate, setAssignToDate] = useState("");
   const [assignments, setAssignments] = useState([]);
@@ -148,6 +156,7 @@ export default function AccountDetailsModal({
   const [assignSaving, setAssignSaving] = useState(false);
   const [editingReplacementId, setEditingReplacementId] = useState(null);
   const [showAddPopup, setShowAddPopup] = useState(false);
+  const [addEmployeeError, setAddEmployeeError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(null);
 
   const accountName = account?.accountName || "—";
@@ -164,6 +173,12 @@ export default function AccountDetailsModal({
 
   const useReplacementsApi = Boolean(account?.apiAccountId) || membersWithLink.length > 0;
 
+  const getMemberPassword = useCallback((member) => {
+    const saleId = String(member?.uid ?? member?.id ?? "").trim();
+    const sale = existingSales.find((s) => String(s.id) === saleId);
+    return extractSalePassword(sale ?? member);
+  }, [existingSales]);
+
   const reloadAssignments = useCallback(async () => {
     if (!useReplacementsApi || !membersWithLink.length) {
       setAssignments([]);
@@ -175,7 +190,7 @@ export default function AccountDetailsModal({
       const mapped = await Promise.all(
         rows.map((row) => resolveReplacementDisplay(row, displayMembers, existingSales)),
       );
-      setAssignments(mapped);
+      setAssignments(mapped.filter((row) => !isReplacementExpired(row)));
     } catch (err) {
       toast.error(err.message || "فشل تحميل البدائل");
       setAssignments([]);
@@ -197,6 +212,7 @@ export default function AccountDetailsModal({
       setShowAssign(false);
       setAssignAccountUserId("");
       setAssignSubstitute("");
+      setSubstituteQuery("");
       setAssignFromDate("");
       setAssignToDate("");
       setEditingReplacementId(null);
@@ -207,9 +223,55 @@ export default function AccountDetailsModal({
     reloadAssignments();
   }, [isOpen, reloadAssignments]);
 
+  // حذف تلقائي للبدائل عند انتهاء وقتها بالثانية
+  useEffect(() => {
+    if (!isOpen || assignments.length === 0) return;
+
+    const now = Date.now();
+    // أقرب وقت انتهاء في المستقبل
+    const futureTimes = assignments
+      .map((a) => {
+        const raw = a.endDateApi ?? a.toDate;
+        if (!raw) return 0;
+        const s = String(raw).trim();
+        const t = new Date(s.includes("T") ? s : s.replace(" ", "T")).getTime();
+        return t > now ? t : 0;
+      })
+      .filter(Boolean);
+
+    if (futureTimes.length === 0) return;
+
+    const nearest = Math.min(...futureTimes);
+    const delay = nearest - now;
+    if (delay <= 0) return;
+
+    const timer = setTimeout(async () => {
+      // احذف كل البدائل التي انتهى وقتها
+      const expired = assignments.filter((a) => isReplacementExpired(a));
+      for (const a of expired) {
+        try {
+          await deleteAccountReplacement(a.id);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (expired.length > 0) {
+        reloadAssignments();
+      }
+    }, delay + 1000); // +1 ثانية buffer
+
+    return () => clearTimeout(timer);
+  }, [isOpen, assignments, reloadAssignments]);
+
+  const selectedSubstituteUser = useMemo(
+    () => searchableUsers.find((u) => String(u.uid ?? u.id) === String(assignSubstitute)) ?? null,
+    [searchableUsers, assignSubstitute],
+  );
+
   const resetAssignForm = () => {
     setAssignAccountUserId("");
     setAssignSubstitute("");
+    setSubstituteQuery("");
     setAssignFromDate("");
     setAssignToDate("");
     setEditingReplacementId(null);
@@ -260,7 +322,10 @@ export default function AccountDetailsModal({
     try {
       const fresh = await fetchAccountReplacement(id);
       setAssignAccountUserId(String(fresh.account_user_id ?? row.accountUserId ?? ""));
-      setAssignSubstitute(String(fresh.replacement_sale_id ?? row.replacementSaleId ?? ""));
+      const subId = String(fresh.replacement_sale_id ?? row.replacementSaleId ?? "");
+      setAssignSubstitute(subId);
+      const subUser = searchableUsers.find((u) => String(u.uid ?? u.id) === subId);
+      setSubstituteQuery(subUser?.fullName || subUser?.name || row.substituteName || "");
       setAssignFromDate(
         mapReplacementToUiRow(fresh, displayMembers, existingSales).fromDate,
       );
@@ -269,7 +334,9 @@ export default function AccountDetailsModal({
       );
     } catch {
       setAssignAccountUserId(String(row.accountUserId ?? ""));
-      setAssignSubstitute(String(row.replacementSaleId ?? row.substituteId ?? ""));
+      const subId = String(row.replacementSaleId ?? row.substituteId ?? "");
+      setAssignSubstitute(subId);
+      setSubstituteQuery(row.substituteName || "");
       setAssignFromDate(row.fromDate ?? "");
       setAssignToDate(row.toDate ?? "");
     }
@@ -296,7 +363,8 @@ export default function AccountDetailsModal({
 
   const accountDraft = {
     accountName: account?.accountName ?? "",
-    accountNumber: normalizeSaudiPhoneForInputFiveStart(account?.accountNumber ?? ""),
+    accountNumber: normalizeAccountPhoneForInput(account?.accountNumber ?? ""),
+    apiAccountId: account?.apiAccountId ?? null,
   };
 
   return (
@@ -324,7 +392,10 @@ export default function AccountDetailsModal({
               {canAddEmployee && (
                 <button
                   type="button"
-                  onClick={() => setShowAddPopup(true)}
+                  onClick={() => {
+                    setAddEmployeeError("");
+                    setShowAddPopup(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#4a4644] hover:bg-black text-white text-xs font-bold"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -348,6 +419,7 @@ export default function AccountDetailsModal({
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500">الاسم</th>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500">رقم الهاتف</th>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500">البريد الإلكتروني</th>
+                      <th className="px-4 py-3 text-xs font-semibold text-gray-500">كلمة المرور</th>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500">الدور</th>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500">إجراء</th>
                     </tr>
@@ -364,6 +436,9 @@ export default function AccountDetailsModal({
                         </td>
                         <td className="px-4 py-3 text-gray-600 whitespace-nowrap" dir="ltr">
                           {member.email || "—"}
+                        </td>
+                        <td className="px-4 py-3 text-gray-600 whitespace-nowrap">
+                          <PasswordDisplay value={getMemberPassword(member)} />
                         </td>
                         <td className="px-4 py-3 text-gray-600 whitespace-nowrap">
                           {getRoleLabel(member.role, roles)}
@@ -430,22 +505,20 @@ export default function AccountDetailsModal({
 
                 <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
                   <span className="text-xs font-semibold text-gray-500 shrink-0 sm:w-20">بديل</span>
-                  <div className="relative flex-1">
-                    <select
-                      value={assignSubstitute}
-                      onChange={(e) => setAssignSubstitute(e.target.value)}
-                      disabled={assignSaving}
-                      className="w-full h-10 border border-gray-200 rounded-xl px-3 text-sm text-right focus:border-[#c9a84c] focus:outline-none bg-white appearance-none disabled:opacity-60"
-                    >
-                      <option value="">اختر البديل...</option>
-                      {searchableUsers.map((u) => (
-                        <option key={u.uid ?? u.id} value={String(u.uid ?? u.id)}>
-                          {u.fullName || u.name || "—"}
-                          {u.phone ? ` — ${u.phone}` : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <UserSearchInput
+                    users={searchableUsers}
+                    value={substituteQuery}
+                    selected={selectedSubstituteUser}
+                    disabled={assignSaving}
+                    onChange={setSubstituteQuery}
+                    onSelect={(u) => {
+                      if (!u) {
+                        setAssignSubstitute("");
+                        return;
+                      }
+                      setAssignSubstitute(String(u.uid ?? u.id));
+                    }}
+                  />
                 </div>
 
                 {/* الفترة: من / إلى */}
@@ -562,7 +635,10 @@ export default function AccountDetailsModal({
 
       <AppModal
         isOpen={showAddPopup}
-        onClose={() => setShowAddPopup(false)}
+        onClose={() => {
+          setShowAddPopup(false);
+          setAddEmployeeError("");
+        }}
         title="إضافة موظف"
         subtitle={accountName}
         isSubmitting={submitting}
@@ -578,12 +654,21 @@ export default function AccountDetailsModal({
           rolesReady={rolesReady}
           defaultRoleId={defaultRoleId}
           loading={submitting}
+          submitError={addEmployeeError}
           blockedMemberSaleIds={blockedMemberSaleIds}
           onSubmit={async (form) => {
-            await onAddEmployeeSubmit?.(form);
-            setShowAddPopup(false);
+            const ok = await onAddEmployeeSubmit?.(form, {
+              onError: setAddEmployeeError,
+            });
+            if (ok) {
+              setShowAddPopup(false);
+              setAddEmployeeError("");
+            }
           }}
-          onCancel={() => setShowAddPopup(false)}
+          onCancel={() => {
+            setShowAddPopup(false);
+            setAddEmployeeError("");
+          }}
         />
       </AppModal>
 

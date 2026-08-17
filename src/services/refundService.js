@@ -1,5 +1,6 @@
 import { normalizeRefundMethodApi } from "../lib/refundMethods.js";
 import { getCurrentSale, getIdToken } from "./authService.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 
 const BASE = "/api";
 
@@ -28,6 +29,118 @@ function asList(json) {
   if (Array.isArray(json)) return json;
   if (Array.isArray(json?.data)) return json.data;
   return [];
+}
+
+function isPendingRefundStatus(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === "pending"
+    || s === "معلق"
+    || s === "بانتظار"
+    || s.includes("انتظار")
+    || s.includes("معلق")
+  );
+}
+
+function tripIdFromRefundRow(row) {
+  if (!row || typeof row !== "object") return "";
+  let ch = row.changes;
+  if (typeof ch === "string") {
+    try {
+      ch = JSON.parse(ch);
+    } catch {
+      ch = {};
+    }
+  }
+  if (!ch || typeof ch !== "object" || Array.isArray(ch)) ch = {};
+  return String(
+    row.trip_id
+    ?? row.tripId
+    ?? row.tripNumber
+    ?? row.trip?.id
+    ?? ch.trip_id
+    ?? ch.tripId
+    ?? "",
+  );
+}
+
+async function fetchPendingTripEditRefundRows(signal) {
+  for (const segment of ["trip-edit-requests", "trip-edit-requeststest"]) {
+    try {
+      const res = await fetch(`${BASE}/${segment}`, {
+        headers: await refundApiHeaders(),
+        signal,
+        credentials: "same-origin",
+      });
+      if (!res.ok) continue;
+      const json = await res.json().catch(() => ({}));
+      return asList(json).filter((row) => {
+        const type = String(row?.request_type ?? "").toLowerCase();
+        if (type !== "refund") return false;
+        return isPendingRefundStatus(row?.status ?? row?.request_status ?? "pending");
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+    }
+  }
+  return [];
+}
+
+/** هل الرحلة عليها طلب استرداد معلّق (من بيانات الرحلة نفسها) */
+export function tripIndicatesPendingRefund(trip) {
+  if (!trip || typeof trip !== "object") return false;
+  return isPendingRefundStatus(
+    trip.refund_request_status
+    ?? trip.refund_status
+    ?? trip.pending_refund_status,
+  );
+}
+
+/**
+ * يبحث عن طلب استرداد معلّق لنفس الرحلة (مركز الموافقات / all-refunds).
+ * @returns {Promise<{ id: *, source: string, raw: object } | null>}
+ */
+export async function findPendingTripRefund(tripId, signal) {
+  const id = String(tripId ?? "").trim();
+  if (!id) return null;
+
+  const editRows = await fetchPendingTripEditRefundRows(signal).catch(() => []);
+  const fromEdit = editRows.find((row) => tripIdFromRefundRow(row) === id);
+  if (fromEdit) {
+    return {
+      id: fromEdit.id ?? fromEdit.request_id,
+      source: "trip_edit",
+      raw: fromEdit,
+    };
+  }
+
+  const allRows = await fetchAllRefunds().catch(() => []);
+  const fromAll = (Array.isArray(allRows) ? allRows : []).find((row) => {
+    if (tripIdFromRefundRow(row) !== id) return false;
+    return isPendingRefundStatus(row.status ?? row.request_status);
+  });
+  if (fromAll) {
+    return {
+      id: fromAll.id ?? fromAll.request_id,
+      source: "all_refunds",
+      raw: fromAll,
+    };
+  }
+
+  return null;
+}
+
+export const PENDING_TRIP_REFUND_MESSAGE =
+  "يوجد طلب استرداد معلّق لهذه الرحلة. انتظري حتى تتم معالجته قبل إرسال طلب جديد.";
+
+/** يمنع إنشاء طلب استرداد جديد لو فيه طلب معلّق لنفس الرحلة */
+export async function assertNoPendingTripRefund(tripId, signal) {
+  const pending = await findPendingTripRefund(tripId, signal);
+  if (pending) {
+    throw new Error(PENDING_TRIP_REFUND_MESSAGE);
+  }
+  return null;
 }
 
 export async function fetchAllRefunds() {
@@ -172,7 +285,7 @@ export async function processRefund({
   if (!method) throw new Error("اختر طريقة الاسترداد");
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغ الاسترداد");
 
-  const res = await fetch(`${BASE}/refund/process`, {
+  const res = await trackedFetch(`${BASE}/refund/process`, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -211,7 +324,7 @@ export async function submitDriverRefundRequest({
   if (!method) throw new Error("اختر طريقة الاسترداد");
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغ الاسترداد");
 
-  const res = await fetch(`${BASE}/driver-refund-request`, {
+  const res = await trackedFetch(`${BASE}/driver-refund-request`, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -240,7 +353,7 @@ export async function fetchRefundByTripId(tripId) {
 
 /** POST /trip-refund/request — إنشاء طلب استرداد (قديم) */
 export async function createTripRefundRequest(payload) {
-  const res = await fetch(`${BASE}/trip-refund/request`, {
+  const res = await trackedFetch(`${BASE}/trip-refund/request`, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -270,7 +383,7 @@ export async function handleTripRefund(tripId, { confirmedRefundAmount, status, 
   };
   if (refundMethod) body.refund_method = normalizeRefundMethodApi(refundMethod);
 
-  const res = await fetch(`${BASE}/trip-refund/handle/${tripId}`, {
+  const res = await trackedFetch(`${BASE}/trip-refund/handle/${tripId}`, {
     method: "PUT",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify(body),

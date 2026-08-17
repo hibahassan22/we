@@ -6,7 +6,7 @@
  * - عند تسجيل الدخول تُحمَّل صلاحيات الدور وتُطبَّق على القائمة والصفحات والأزرار
  * - admin دائماً لديه ["*"] = وصول كامل
  */
-import { expandPermissions, hasPermission, hasAnyPermission, canAccessRoute } from "./permissions.js";
+import { expandPermissions, hasPermission, hasAnyPermission, canAccessRoute, canAccessSidebarRoute } from "./permissions.js";
 import { expandPermIdKeys } from "./apiPermissionBridge.js";
 import { ROLES, DEFAULT_ROLE_PERMISSIONS } from "./roles.js";
 
@@ -24,6 +24,7 @@ const ROUTE_PRIORITY = [
   "/notifications",
   "/activity",
   "/approvals",
+  "/authorizations",
   "/users",
   "/accounts-users",
   "/reports",
@@ -101,13 +102,19 @@ export function createRoleAccess({ roleId, permissions = [] } = {}) {
       return canAccessRoute(expanded, pathname);
     },
 
+    canSidebarRoute(pathname) {
+      if (!pathname || pathname === "/change-password") return true;
+      if (isAdmin) return true;
+      return canAccessSidebarRoute(expanded, pathname);
+    },
+
     /** أول صفحة مسموح بها — للتوجيه عند منع الوصول */
     firstRoute() {
       if (isAdmin) return "/dashboard";
       for (const route of ROUTE_PRIORITY) {
         if (canAccessRoute(expanded, route)) return route;
       }
-      return "/settings";
+      return null;
     },
   };
 }

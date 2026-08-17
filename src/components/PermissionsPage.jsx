@@ -4,26 +4,40 @@ import { filterByGlobalSearch } from "../lib/searchUtils";
 import { useToast } from "../lib/toast.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import { fetchRoles, createRole, deleteRole, formatRoleDate, isProtectedRole, findAdminRole } from "../services/roleService.js";
 import { grantAllPermissionsToRole } from "../services/permissionService.js";
 import { ConfirmModal } from "./ui/AppModal";
 import RolePermissionsModal from "./permissions/RolePermissionsModal.jsx";
 import EditRoleModal from "./permissions/EditRoleModal.jsx";
 
-function RoleActions({ role, onEdit, onDelete, onViewPerms, onGrantAll, granting }) {
+function RoleActions({
+  role,
+  onEdit,
+  onDelete,
+  onViewPerms,
+  onGrantAll,
+  granting,
+  canViewDetails = true,
+  canActivateAll = true,
+  canEditRole = true,
+  canDeleteRole = true,
+}) {
   const protectedRole = isProtectedRole(role);
   return (
     <div className="flex items-center justify-center gap-2 flex-wrap">
-      <button
-        type="button"
-        onClick={onViewPerms}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-[#9C6402] bg-[#faf7f0] border border-amber-100 hover:bg-amber-50 transition-colors"
-        title="عرض الصلاحيات"
-      >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-        الصلاحيات
-      </button>
-      {!protectedRole && (
+      {canViewDetails && (
+        <button
+          type="button"
+          onClick={onViewPerms}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-[#9C6402] bg-[#faf7f0] border border-amber-100 hover:bg-amber-50 transition-colors"
+          title="عرض الصلاحيات"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+          الصلاحيات
+        </button>
+      )}
+      {canActivateAll && !protectedRole && (
         <button
           type="button"
           onClick={onGrantAll}
@@ -34,35 +48,42 @@ function RoleActions({ role, onEdit, onDelete, onViewPerms, onGrantAll, granting
           تفعيل الكل
         </button>
       )}
-      <button
-        type="button"
-        onClick={onEdit}
-        disabled={protectedRole}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-blue-600 bg-blue-50 border border-blue-100 hover:bg-blue-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-        title="تعديل الدور"
-      >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-        تعديل
-      </button>
-      <button
-        type="button"
-        onClick={onDelete}
-        disabled={protectedRole}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 bg-red-50 border border-red-100 hover:bg-red-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-        title="حذف الدور"
-      >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-        حذف
-      </button>
+      {canEditRole && (
+        <button
+          type="button"
+          onClick={onEdit}
+          disabled={protectedRole}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-blue-600 bg-blue-50 border border-blue-100 hover:bg-blue-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          title="تعديل الدور"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+          تعديل
+        </button>
+      )}
+      {canDeleteRole && (
+        <button
+          type="button"
+          onClick={onDelete}
+          disabled={protectedRole}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 bg-red-50 border border-red-100 hover:bg-red-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          title="حذف الدور"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+          حذف
+        </button>
+      )}
     </div>
   );
 }
 
 export default function PermissionsPage() {
   const toast = useToast();
-  const { can } = usePermissions();
-  const canManageRoles = can(PERMISSIONS.ROLES_EDIT);
-  const canEditPermissions = can(PERMISSIONS.PERMISSIONS_EDIT);
+  const { can, canId } = usePermissions();
+  const canAddRole = can(PERMISSIONS.ROLE_ADD) || canId(API_PERM.ROLE_ADD);
+  const canEditRole = can(PERMISSIONS.ROLE_UPDATE) || canId(API_PERM.ROLE_UPDATE);
+  const canViewDetails = can(PERMISSIONS.PERMISSIONS_DETAILS) || canId(API_PERM.PERMISSIONS_DETAILS);
+  const canActivateAll = can(PERMISSIONS.PERMISSIONS_ACTIVATE_ALL) || canId(API_PERM.PERMISSIONS_ACTIVATE_ALL);
+  const canDeleteRole = can(PERMISSIONS.ROLE_DELETE) || canId(API_PERM.ROLE_DELETE);
   const [roles, setRoles] = useState([]);
   const [rolesLoading, setRolesLoading] = useState(true);
   const [addingRole, setAddingRole] = useState(false);
@@ -182,7 +203,7 @@ export default function PermissionsPage() {
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <button
             type="submit"
-            disabled={addingRole || !roleName.trim() || !canManageRoles}
+            disabled={addingRole || !roleName.trim() || !canAddRole}
             className="flex items-center gap-1.5 bg-[#c9a84c] hover:bg-[#b8973d] disabled:opacity-60 text-white text-sm font-bold px-5 py-2.5 rounded-xl"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -192,7 +213,11 @@ export default function PermissionsPage() {
           </button>
           <div className="text-right">
             <h2 className="text-base font-semibold text-gray-800">إضافة دور جديد</h2>
-            <p className="text-xs text-gray-400">يُحفظ في النظام ويظهر في صفحة المستخدمين</p>
+            <p className="text-xs text-gray-400">
+              {canAddRole
+                ? "يُحفظ في النظام ويظهر في صفحة المستخدمين"
+                : "ليس لديك صلاحية إضافة دور"}
+            </p>
           </div>
         </div>
 
@@ -204,7 +229,7 @@ export default function PermissionsPage() {
               onChange={(e) => setRoleName(e.target.value)}
               className="border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#c9a84c] text-right"
               placeholder="مثال: خدمة عملاء"
-              disabled={addingRole}
+              disabled={addingRole || !canAddRole}
               required
             />
           </div>
@@ -215,7 +240,7 @@ export default function PermissionsPage() {
               onChange={(e) => setRoleDesc(e.target.value)}
               className="border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#c9a84c] text-right"
               placeholder="أدخل وصف الدور"
-              disabled={addingRole}
+              disabled={addingRole || !canAddRole}
             />
           </div>
         </div>
@@ -224,7 +249,7 @@ export default function PermissionsPage() {
       <div className="bg-white rounded-2xl shadow-sm p-5 space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
-            {canEditPermissions && (
+            {canActivateAll && (
               <button
                 type="button"
                 onClick={handleGrantAdminAll}
@@ -275,13 +300,17 @@ export default function PermissionsPage() {
                       {role.description && <p className="text-xs text-gray-400">{role.description}</p>}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => setPermRole(role)}
-                        className="text-[#c9a84c] font-medium hover:underline text-sm"
-                      >
-                        {permCount(role)}
-                      </button>
+                      {canViewDetails ? (
+                        <button
+                          type="button"
+                          onClick={() => setPermRole(role)}
+                          className="text-[#c9a84c] font-medium hover:underline text-sm"
+                        >
+                          {permCount(role)}
+                        </button>
+                      ) : (
+                        <span className="text-sm text-gray-500">{permCount(role)}</span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-center text-xs text-gray-400">{formatRoleDate(role.createdAt)}</td>
                     <td className="px-4 py-3">
@@ -292,6 +321,10 @@ export default function PermissionsPage() {
                         onViewPerms={() => setPermRole(role)}
                         onGrantAll={() => handleGrantRoleAll(role)}
                         granting={grantingRole && grantTarget?.id === role.id}
+                        canViewDetails={canViewDetails}
+                        canActivateAll={canActivateAll}
+                        canEditRole={canEditRole}
+                        canDeleteRole={canDeleteRole}
                       />
                     </td>
                   </tr>

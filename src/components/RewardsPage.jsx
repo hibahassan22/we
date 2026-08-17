@@ -4,9 +4,10 @@ import { useGlobalSearch } from "../hooks/useGlobalSearch";
 import { filterByGlobalSearch } from "../lib/searchUtils";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
-import AppModal, { ModalField, modalInputClass, ConfirmModal } from "./ui/AppModal";
+import AppModal, { ModalField, modalInputClass, DateModalInput, ConfirmModal } from "./ui/AppModal";
 import { useToast } from "../lib/toast.jsx";
 import { fetchRewardSettings, updateRewardSettings } from "../services/rewardService.js";
+import { trackedFetch } from "../lib/trackedApi.js";
 import { isEqual } from "lodash";
 
 const BASE = "https://drivo1.elmoroj.com/api";
@@ -80,7 +81,7 @@ const PromoCodeModal = ({ isOpen, editingId, initialData, onClose, onSaved }) =>
     try {
       const url = editingId ? `${BASE}/promo-codes/${editingId}` : `${BASE}/promo-codes`;
       const method = editingId ? "PUT" : "POST";
-      const res = await fetch(url, {
+      const res = await trackedFetch(url, {
         method,
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
         body: JSON.stringify(payload)
@@ -120,8 +121,8 @@ const PromoCodeModal = ({ isOpen, editingId, initialData, onClose, onSaved }) =>
         </ModalField>
         <ModalField label="القيمة"><input value={rewardValue} onChange={e=>setRewardValue(e.target.value)} className={inp+" text-right"} placeholder="50" disabled={saving}/></ModalField>
         <ModalField label="حد الاستخدام"><input value={maxUsage} onChange={e=>setMaxUsage(e.target.value)} className={inp+" text-right"} placeholder="1000" disabled={saving}/></ModalField>
-        <ModalField label="تاريخ البداية"><input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)} className={inp} disabled={saving}/></ModalField>
-        <ModalField label="تاريخ الانتهاء"><input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)} className={inp} disabled={saving}/></ModalField>
+        <ModalField label="تاريخ البداية"><DateModalInput value={startDate} onChange={e=>setStartDate(e.target.value)} disabled={saving}/></ModalField>
+        <ModalField label="تاريخ الانتهاء"><DateModalInput value={endDate} onChange={e=>setEndDate(e.target.value)} disabled={saving}/></ModalField>
       </div>
     </AppModal>
   );
@@ -324,7 +325,7 @@ export default function RewardsPage() {
   async function confirmDeleteCode() {
     setDeleteLoading(true);
     try {
-      await fetch(`${BASE}/promo-codes/${deleteConfirm.id}`, { method:"DELETE" });
+      await trackedFetch(`${BASE}/promo-codes/${deleteConfirm.id}`, { method:"DELETE" });
       fetchCodes();
     } catch (e) { console.error(e); }
     setDeleteLoading(false);

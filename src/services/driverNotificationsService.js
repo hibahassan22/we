@@ -4,6 +4,8 @@
  *  - الإرسال: POST /api/send-driver-notification
  */
 
+import { trackedFetch } from "../lib/trackedApi.js";
+
 const API_BASE = "/api";
 const LIST_URL = `${API_BASE}/allnotifications`;
 const SEND_URL = `${API_BASE}/send-driver-notification`;
@@ -193,7 +195,7 @@ export async function sendDriverNotification(payload) {
     return { notification: entry, apiResponse: null };
   }
 
-  const res = await fetch(SEND_URL, {
+  const res = await trackedFetch(SEND_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

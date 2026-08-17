@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import AppModal from "../ui/AppModal";
-import { fetchSalesById } from "../../services/salesService.js";
+import PasswordDisplay from "../ui/PasswordDisplay.jsx";
+import {
+  fetchSalesById,
+  extractSalePassword,
+  extractSaleAccountId,
+  enrichSaleWithAccountId,
+} from "../../services/salesService.js";
+import { fetchPlatformAccounts } from "../../services/platformAccountsService.js";
 import { getRoleLabel } from "../../lib/roleUtils.js";
 import { STATUS_LABELS } from "../../lib/roles.js";
 
@@ -15,14 +22,27 @@ function Field({ label, value, dir }) {
   );
 }
 
-export default function UserDetailsModal({ isOpen, onClose, userId, roles = [], onEdit }) {
+function PasswordField({ value }) {
+  return (
+    <div className="text-right space-y-1">
+      <p className="text-xs text-gray-400">كلمة المرور</p>
+      <div className="bg-gray-50 border border-gray-100 rounded-xl px-4 py-2.5">
+        <PasswordDisplay value={value} />
+      </div>
+    </div>
+  );
+}
+
+export default function UserDetailsModal({ isOpen, onClose, userId, roles = [], onEdit, initialSale = null }) {
   const [loading, setLoading] = useState(false);
   const [sale, setSale] = useState(null);
+  const [accountLabel, setAccountLabel] = useState("");
   const [error, setError] = useState(null);
 
   useEffect(() => {
     if (!isOpen || !userId) {
       setSale(null);
+      setAccountLabel("");
       setError(null);
       return;
     }
@@ -31,10 +51,56 @@ export default function UserDetailsModal({ isOpen, onClose, userId, roles = [], 
     setLoading(true);
     setError(null);
 
-    fetchSalesById(userId)
-      .then((data) => {
-        if (!cancelled) setSale(data);
-      })
+    const base =
+      initialSale && String(initialSale.id ?? initialSale.uid) === String(userId)
+        ? initialSale
+        : null;
+
+    (async () => {
+      let merged = base ? { ...base } : null;
+
+      try {
+        const data = await fetchSalesById(userId);
+        merged = { ...(merged ?? {}), ...(data ?? {}) };
+      } catch (err) {
+        if (!merged) {
+          if (!cancelled) setError(err.message || "فشل تحميل بيانات الموظف");
+          return;
+        }
+        // الـ show متعطل — نكمل بالبيانات المحلية
+        try {
+          merged = await enrichSaleWithAccountId(merged);
+        } catch {
+          /* ignore */
+        }
+      }
+
+      if (cancelled || !merged) return;
+
+      const withPass = {
+        ...merged,
+        password: extractSalePassword(merged),
+        account_id: extractSaleAccountId(merged) ?? merged.account_id ?? null,
+      };
+      setSale(withPass);
+
+      const accountId = extractSaleAccountId(withPass);
+      if (!accountId) {
+        setAccountLabel("");
+        return;
+      }
+
+      try {
+        const accounts = await fetchPlatformAccounts();
+        const match = (Array.isArray(accounts) ? accounts : []).find(
+          (a) => String(a.id) === String(accountId),
+        );
+        const name = String(match?.name ?? match?.account_name ?? "").trim();
+        setAccountLabel(name || "");
+      } catch {
+        setAccountLabel("");
+      }
+    })()
       .catch((err) => {
         if (!cancelled) setError(err.message || "فشل تحميل بيانات الموظف");
       })
@@ -42,11 +108,14 @@ export default function UserDetailsModal({ isOpen, onClose, userId, roles = [], 
         if (!cancelled) setLoading(false);
       });
 
-    return () => { cancelled = true; };
-  }, [isOpen, userId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, userId, initialSale]);
 
-  const roleLabel = getRoleLabel(sale?.role_id, roles);
+  const roleLabel = getRoleLabel(sale?.role_id ?? sale?.role, roles);
   const statusLabel = STATUS_LABELS[sale?.status] ?? sale?.status ?? "—";
+  const password = extractSalePassword(sale);
 
   return (
     <AppModal
@@ -69,12 +138,13 @@ export default function UserDetailsModal({ isOpen, onClose, userId, roles = [], 
       {!loading && !error && sale && (
         <div className="space-y-4 text-right" dir="rtl">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="المعرّف" value={sale.id} dir="ltr" />
             <Field label="الاسم" value={sale.name} />
             <Field label="البريد الإلكتروني" value={sale.email} dir="ltr" />
             <Field label="رقم الهاتف" value={sale.phone} dir="ltr" />
+            <PasswordField value={password} />
             <Field label="الدور" value={roleLabel} />
             <Field label="الحالة" value={statusLabel} />
+            <Field label="الأكونت" value={accountLabel || "—"} />
             <Field label="الهدف" value={sale.target ?? sale.main_target} />
             <Field label="هدف الإدارة" value={sale.admin_target} />
             <Field label="تاريخ الإنشاء" value={sale.created_at} dir="ltr" />

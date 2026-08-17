@@ -5,7 +5,11 @@ import {
   getSession,
   fetchUserProfile,
   saleToProfile,
+  validateStoredAccountSession,
+  prepareAccountLogin,
 } from "../services/authService.js";
+import { resolveCurrentAccountDisplay } from "../services/accountScopeService.js";
+import { subscribeLocalAccountSessionChanges } from "../lib/accountLocalSessionLock.js";
 import { loadRolePermissionKeys } from "../services/permissionService.js";
 import { fetchRoles, isProtectedRole } from "../services/roleService.js";
 import { ROLES, ROLE_LABELS } from "../lib/roles.js";
@@ -64,31 +68,48 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [rolePermissions, setRolePermissions] = useState(undefined);
   const [roleLabel, setRoleLabel] = useState("");
+  const [accountLabel, setAccountLabel] = useState("");
   const [loading, setLoading] = useState(true);
+  const [permissionsLoading, setPermissionsLoading] = useState(false);
 
-  const effectiveRole =
-    profile?.role_id != null ? String(profile.role_id) : (profile?.role ?? ROLES.SUPPORT);
+  const loadAccountLabel = useCallback(async () => {
+    try {
+      const { accountName } = await resolveCurrentAccountDisplay();
+      setAccountLabel(accountName || "");
+    } catch {
+      setAccountLabel("");
+    }
+  }, []);
 
   const applyProfile = useCallback(async (p) => {
     setProfile(p);
     if (!p) {
       setRolePermissions(undefined);
       setRoleLabel("");
+      setAccountLabel("");
+      setPermissionsLoading(false);
       return;
     }
 
-    const label = await resolveRoleLabel(p.role_id);
-    setRoleLabel(label || ROLE_LABELS[p.role] || String(p.role_id ?? ""));
-    const perms = await loadRolePermissions(p.role_id, label);
-    setRolePermissions(perms);
-  }, []);
+    setPermissionsLoading(true);
+    try {
+      const label = await resolveRoleLabel(p.role_id);
+      setRoleLabel(label || ROLE_LABELS[p.role] || String(p.role_id ?? ""));
+      const perms = await loadRolePermissions(p.role_id, label);
+      setRolePermissions(perms);
+      await loadAccountLabel();
+    } finally {
+      setPermissionsLoading(false);
+    }
+  }, [loadAccountLabel]);
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
     try {
-      const session = getSession();
-      if (!session?.sale) {
+      const { valid, session, error } = await validateStoredAccountSession();
+      if (!valid || !session?.sale) {
         await applyProfile(null);
+        if (error?.message) console.warn("[auth] account session:", error.message);
         return;
       }
       await applyProfile(saleToProfile(session.sale));
@@ -101,12 +122,71 @@ export function AuthProvider({ children }) {
     bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (!profile?.id) return undefined;
+    const session = getSession();
+    const accountIds = (session?.accountSession?.accountIds ?? []).map(String);
+    const laravelLock = session?.accountSession?.backend === "laravel";
+
+    const kick = async (reason) => {
+      // لا نطلّع إلا عند تعارض جلسة حقيقي (مستخدم آخر)
+      if (reason && reason !== "superseded") return;
+      await authLogout();
+      setProfile(null);
+      setRolePermissions(undefined);
+      setRoleLabel("");
+      setAccountLabel("");
+    };
+
+    const unsubStorage =
+      !laravelLock && accountIds.length
+        ? subscribeLocalAccountSessionChanges(accountIds, session.sale, () => kick("superseded"))
+        : () => {};
+
+    const check = async ({ network = false } = {}) => {
+      const { valid, error } = await validateStoredAccountSession({ network });
+      if (!valid && (error?.code === "ACCOUNT_SESSION_SUPERSEDED" || error?.code === "ACCOUNT_SESSION_ACTIVE")) {
+        await kick("superseded");
+        if (error?.message) console.warn("[auth] account session ended:", error.message);
+      }
+    };
+
+    if (!laravelLock && !accountIds.length) return undefined;
+
+    const onFocus = () => {
+      // على التركيز: فحص محلي فقط (بدون طلب شبكة)
+      check({ network: false });
+    };
+    window.addEventListener("focus", onFocus);
+    // كل 5 دقايق فحص محلي؛ كل 15 دقيقة تحديث خفيف من الشبكة
+    const localInterval = setInterval(() => check({ network: false }), 300_000);
+    const networkInterval = setInterval(() => check({ network: true }), 900_000);
+    return () => {
+      unsubStorage();
+      window.removeEventListener("focus", onFocus);
+      clearInterval(localInterval);
+      clearInterval(networkInterval);
+    };
+  }, [profile?.id]);
+
   const login = useCallback(
-    async (email, password) => {
-      const { sale } = await loginWithEmail(email, password);
+    async (email, password, accountId = null, accountNameHint = "") => {
+      const { sale } = await loginWithEmail(email, password, accountId, accountNameHint);
       await applyProfile(saleToProfile(sale));
     },
-    [applyProfile]
+    [applyProfile],
+  );
+
+  const loginWithAccountChoice = useCallback(
+    async (email, password) => {
+      const prep = await prepareAccountLogin(email, password);
+      if (prep.mode === "done") {
+        await applyProfile(saleToProfile(prep.sale));
+        return { needsAccountPick: false };
+      }
+      return { needsAccountPick: true, accounts: prep.accounts ?? [] };
+    },
+    [applyProfile],
   );
 
   const completeLogin = useCallback(
@@ -121,7 +201,11 @@ export function AuthProvider({ children }) {
     setProfile(null);
     setRolePermissions(undefined);
     setRoleLabel("");
+    setAccountLabel("");
   }, []);
+
+  const effectiveRole =
+    profile?.role_id != null ? String(profile.role_id) : (profile?.role ?? ROLES.SUPPORT);
 
   const refreshUser = useCallback(async () => {
     const session = getSession();
@@ -159,12 +243,15 @@ export function AuthProvider({ children }) {
     profile,
     role: effectiveRole,
     roleLabel,
+    accountLabel,
     permissions: access.permissions,
     access,
     loading: !isLoaded,
+    permissionsLoading,
     isLoaded,
     isSignedIn,
     login,
+    loginWithAccountChoice,
     completeLogin,
     logout,
     signOut: logout,

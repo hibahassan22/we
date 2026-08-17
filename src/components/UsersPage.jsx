@@ -4,6 +4,7 @@ import { useAuthContext } from "../context/AuthContext.jsx";
 import { useToast } from "../lib/toast.jsx";
 import { usePermissions } from "../hooks/usePermissions.js";
 import { PERMISSIONS } from "../lib/permissions.js";
+import { API_PERM } from "../lib/apiPermissionIds.js";
 import AccountWizardForm from "./users/AccountWizardForm.jsx";
 import AccountDetailsModal from "./users/AccountDetailsModal.jsx";
 import UserTable from "./users/UserTable.jsx";
@@ -42,7 +43,7 @@ import {
 import { buildBlockedMemberSaleIds } from "../lib/accountMemberRules.js";
 import { fetchRoles } from "../services/roleService.js";
 import { buildRoleOptions, getDefaultRoleId, resolveApiRoleId } from "../lib/roleUtils.js";
-import { validateUserPhone, validatePhoneTenDigitsFiveStart, normalizeSaudiPhoneForInputFiveStart } from "../lib/phoneValidation.js";
+import { validateUserPhone, validateAccountPhone, normalizeAccountPhoneForInput } from "../lib/phoneValidation.js";
 import { STATUS_LABELS, USER_STATUSES } from "../lib/roles.js";
 
 const PAGE_SIZE = 10;
@@ -67,11 +68,11 @@ function FilterSelect({ value, onChange, children, className = "" }) {
 function UsersPageContent() {
   const { user: currentUser } = useAuthContext();
   const toast = useToast();
-  const { can } = usePermissions();
-  const canCreate = can(PERMISSIONS.USERS_CREATE);
-  const canEdit = can(PERMISSIONS.USERS_EDIT);
-  const canDelete = can(PERMISSIONS.USERS_DELETE);
-  const canView = can(PERMISSIONS.USERS_READ);
+  const { can, canId } = usePermissions();
+  const canCreate = can(PERMISSIONS.ACCOUNT_ADD) || canId(API_PERM.ACCOUNT_ADD);
+  const canEdit = can(PERMISSIONS.ACCOUNT_EDIT) || canId(API_PERM.ACCOUNT_EDIT);
+  const canDelete = can(PERMISSIONS.ACCOUNT_DELETE) || canId(API_PERM.ACCOUNT_DELETE);
+  const canViewDetails = can(PERMISSIONS.ACCOUNT_DETAILS) || canId(API_PERM.ACCOUNT_DETAILS);
 
   const [salesUsers, setSalesUsers] = useState([]);
   const [platformAccounts, setPlatformAccounts] = useState([]);
@@ -91,6 +92,10 @@ function UsersPageContent() {
   const [accountDraft, setAccountDraft] = useState({ accountName: "", accountNumber: "", apiAccountId: null });
   const [createUserFormKey, setCreateUserFormKey] = useState(0);
   const [editUser, setEditUser] = useState(null);
+  const [editSubmitError, setEditSubmitError] = useState("");
+  const [addEmployeeTarget, setAddEmployeeTarget] = useState(null);
+  const [addEmployeeFormKey, setAddEmployeeFormKey] = useState(0);
+  const [addEmployeeError, setAddEmployeeError] = useState("");
   const [viewAccount, setViewAccount] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
@@ -190,32 +195,43 @@ function UsersPageContent() {
     }
   };
 
-  const handleCreateUser = async (form) => {
+  const handleCreateUser = async (form, { onError } = {}) => {
     const accountId = form.apiAccountId
       ?? accountDraft.apiAccountId
+      ?? addEmployeeTarget?.apiAccountId
       ?? viewAccount?.apiAccountId;
 
-    if (!form.accountName?.trim()) {
-      toast.error("أدخل اسم الأكونت");
-      return;
-    }
-    const accountPhoneCheck = validatePhoneTenDigitsFiveStart(form.accountNumber);
-    if (!accountPhoneCheck.valid) {
-      toast.error(accountPhoneCheck.message || "أدخل رقم جوال سعودي صحيح للأكونت");
-      return;
-    }
+    const reportError = (msg) => {
+      if (onError) onError(msg);
+      else if (addEmployeeTarget) setAddEmployeeError(msg);
+      else toast.error(msg);
+    };
+
+    const accountPhoneCheck = validateAccountPhone(form.accountNumber ?? "");
+    const accountNumberForMeta = accountPhoneCheck.valid
+      ? accountPhoneCheck.normalized
+      : String(form.accountNumber ?? viewAccount?.accountNumber ?? "").trim();
 
     if (!accountId) {
-      toast.error("أنشئ الأكونت أولاً من الخطوة الأولى");
-      return;
+      if (!form.accountName?.trim()) {
+        reportError("أدخل اسم الأكونت");
+        return false;
+      }
+      if (!accountPhoneCheck.valid) {
+        reportError(accountPhoneCheck.message || "أدخل رقم جوال سعودي صحيح للأكونت");
+        return false;
+      }
+      reportError("أنشئ الأكونت أولاً من الخطوة الأولى");
+      return false;
     }
 
     if (form.linkExisting && form.existingUserId) {
-      const saleId = form.existingUserId;
+      const saleId = String(form.existingUserId).trim();
       try {
         ensureMemberCanJoinAccount(saleId, accountId);
-      } catch {
-        return;
+      } catch (err) {
+        reportError(err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE);
+        return false;
       }
       setSubmitting(true);
       try {
@@ -223,57 +239,60 @@ function UsersPageContent() {
           account_id: accountId,
           sale_id: saleId,
         });
-        updateAccountMeta(form.existingUserId, {
+        updateAccountMeta(saleId, {
           accountName: form.accountName,
-          accountNumber: accountPhoneCheck.normalized,
+          accountNumber: accountNumberForMeta,
         });
         setAccountMeta(getAllAccountMeta());
         toast.success("تم إضافة الموظف للأكونت");
         setCreateUserFormKey((k) => k + 1);
+        setAddEmployeeTarget(null);
+        setAddEmployeeError("");
         await loadSalesUsers();
+        return true;
       } catch (err) {
-        toast.error(
-          isMemberAccountConflictError(err)
-            ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
-            : (err.message || "فشل ربط الموظف"),
-        );
+        const msg = isMemberAccountConflictError(err)
+          ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
+          : (err.message || "فشل ربط الموظف");
+        reportError(msg);
+        return false;
       } finally {
         setSubmitting(false);
       }
-      return;
     }
 
     const email = normalizeEmail(form.email);
     const duplicate = findSalesByEmail(salesUsers, email);
     if (duplicate) {
-      toast.error(`البريد «${email}» مسجّل مسبقاً`);
-      return;
+      reportError(`البريد «${email}» مسجّل مسبقاً`);
+      return false;
     }
 
     const loginEmail = normalizeEmail(currentUser?.email);
     if (loginEmail && email === loginEmail) {
-      toast.error("لا يمكن استخدام بريد تسجيل دخولك");
-      return;
+      reportError("لا يمكن استخدام بريد تسجيل دخولك");
+      return false;
     }
 
     const roleId = resolveApiRoleId(form.role, roleOptions);
     if (!roleId) {
-      toast.error("اختر دوراً صالحاً من القائمة");
-      return;
+      reportError("اختر دوراً صالحاً من القائمة");
+      return false;
     }
 
     const phoneCheck = validateUserPhone(form.phone);
     if (!phoneCheck.valid) {
-      toast.error(phoneCheck.message);
-      return;
+      reportError(phoneCheck.message);
+      return false;
     }
 
     if (!form.password || form.password.length < 8) {
-      toast.error("كلمة المرور يجب أن تكون 8 أحرف على الأقل");
-      return;
+      reportError("كلمة المرور يجب أن تكون 8 أحرف على الأقل");
+      return false;
     }
 
     setSubmitting(true);
+    setAddEmployeeError("");
     try {
       const id = generateSalesId();
       await createSalesRecord({
@@ -287,18 +306,21 @@ function UsersPageContent() {
       await addAccountUser({ account_id: accountId, sale_id: id });
       ensureAccountMeta(id, {
         accountName: form.accountName,
-        accountNumber: accountPhoneCheck.normalized,
+        accountNumber: accountNumberForMeta,
       });
       setAccountMeta(getAllAccountMeta());
       toast.success("تم إضافة الموظف داخل الأكونت");
       setCreateUserFormKey((k) => k + 1);
+      setAddEmployeeTarget(null);
+      setAddEmployeeError("");
       await loadSalesUsers();
+      return true;
     } catch (err) {
-      toast.error(
-        isMemberAccountConflictError(err)
-          ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
-          : (err.message || "فشل إضافة الموظف"),
-      );
+      const msg = isMemberAccountConflictError(err)
+        ? (err.message || MEMBER_IN_OTHER_ACCOUNT_MESSAGE)
+        : (err.message || "فشل إضافة الموظف");
+      reportError(msg);
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -309,17 +331,18 @@ function UsersPageContent() {
 
     const phoneCheck = validateUserPhone(form.phone);
     if (!phoneCheck.valid) {
-      toast.error(phoneCheck.message);
+      setEditSubmitError(phoneCheck.message);
       return;
     }
 
     const roleId = resolveApiRoleId(form.role, roleOptions);
     if (!roleId) {
-      toast.error("اختر دوراً صالحاً من القائمة");
+      setEditSubmitError("اختر دوراً صالحاً من القائمة");
       return;
     }
 
     setSubmitting(true);
+    setEditSubmitError("");
     try {
       const staffId = editUser.uid ?? editUser.id;
       const accountId = editUser.apiAccountId;
@@ -344,9 +367,10 @@ function UsersPageContent() {
       setAccountMeta(getAllAccountMeta());
       toast.success("تم تحديث الأكونت");
       setEditUser(null);
+      setEditSubmitError("");
       await loadSalesUsers();
     } catch (err) {
-      toast.error(err.message || "فشل تحديث الأكونت");
+      setEditSubmitError(err.message || "فشل تحديث الأكونت");
     } finally {
       setSubmitting(false);
     }
@@ -391,6 +415,7 @@ function UsersPageContent() {
 
   const handleEditAccount = (account) => {
     const firstMember = account.members?.[0] ?? account;
+    setEditSubmitError("");
     setEditUser({
       ...firstMember,
       apiAccountId: account.apiAccountId,
@@ -403,15 +428,14 @@ function UsersPageContent() {
   const openAddEmployeeToAccount = (account) => {
     if (!account) return;
     setEditUser(null);
-    setAccountDraft({
+    setEditSubmitError("");
+    setAddEmployeeError("");
+    setAddEmployeeTarget({
       accountName: account.accountName ?? "",
-      accountNumber: normalizeSaudiPhoneForInputFiveStart(account.accountNumber ?? ""),
+      accountNumber: normalizeAccountPhoneForInput(account.accountNumber ?? ""),
       apiAccountId: account.apiAccountId ?? null,
     });
-    setCreateStep("user");
-    setCreateUserFormKey((k) => k + 1);
-    setShowCreate(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    setAddEmployeeFormKey((k) => k + 1);
   };
 
   const handleRemoveMemberFromAccount = async (member) => {
@@ -464,7 +488,7 @@ function UsersPageContent() {
       loading={submitting}
       initial={{ accountName: "", accountNumber: "" }}
       onSubmit={async (draft) => {
-        const phoneCheck = validatePhoneTenDigitsFiveStart(draft.accountNumber);
+        const phoneCheck = validateAccountPhone(draft.accountNumber);
         if (!draft.accountName?.trim()) {
           toast.error("أدخل اسم الأكونت");
           return;
@@ -611,7 +635,7 @@ function UsersPageContent() {
           loading={loading}
           accountsMode
           roles={roleOptions}
-          onView={canView ? setViewAccount : undefined}
+          onView={canViewDetails ? setViewAccount : undefined}
           onEdit={canEdit ? handleEditAccount : undefined}
           onDelete={canDelete ? setDeleteTarget : undefined}
           canEdit={canEdit}
@@ -655,19 +679,19 @@ function UsersPageContent() {
         roles={roleOptions}
         existingSales={salesUsers}
         accountMeta={accountMeta}
-        canAddEmployee={canCreate}
-        canDeleteEmployee={canDelete}
+        canAddEmployee={canEdit}
+        canDeleteEmployee={canEdit}
         rolesReady={!rolesLoading && roleOptions.length > 0}
         defaultRoleId={getDefaultRoleId(apiRoles)}
         submitting={submitting}
-        onAddEmployeeSubmit={async (form) => {
+        onAddEmployeeSubmit={async (form, { onError } = {}) => {
           const draft = {
             ...form,
             apiAccountId: viewAccount?.apiAccountId,
             accountName: viewAccount?.accountName ?? form.accountName,
             accountNumber: viewAccount?.accountNumber ?? form.accountNumber,
           };
-          await handleCreateUser(draft);
+          return handleCreateUser(draft, { onError });
         }}
         onRemoveMember={handleRemoveMemberFromAccount}
         blockedMemberSaleIds={blockedMemberSaleIds}
@@ -708,7 +732,10 @@ function UsersPageContent() {
 
       <AppModal
         isOpen={!!editUser}
-        onClose={() => setEditUser(null)}
+        onClose={() => {
+          setEditUser(null);
+          setEditSubmitError("");
+        }}
         title="تعديل الأكونت"
         isSubmitting={submitting}
         size="lg"
@@ -728,13 +755,59 @@ function UsersPageContent() {
             existingSales={salesUsers}
             accountMeta={accountMeta}
             loading={submitting}
+            submitError={editSubmitError}
             onSubmit={handleEdit}
-            onCancel={() => setEditUser(null)}
+            onCancel={() => {
+              setEditUser(null);
+              setEditSubmitError("");
+            }}
             onAddEmployee={
-              canCreate
+              canEdit
                 ? () => openAddEmployeeToAccount(editUser)
                 : undefined
             }
+          />
+        )}
+      </AppModal>
+
+      <AppModal
+        isOpen={!!addEmployeeTarget}
+        onClose={() => {
+          setAddEmployeeTarget(null);
+          setAddEmployeeError("");
+        }}
+        title="إضافة موظف"
+        subtitle={addEmployeeTarget?.accountName ?? ""}
+        isSubmitting={submitting}
+        size="lg"
+        zIndex={10050}
+      >
+        {addEmployeeTarget && (
+          <AccountWizardForm
+            key={`add-employee-${addEmployeeFormKey}-${roleOptions.map((r) => r.id).join("-")}`}
+            mode="user"
+            accountDraft={addEmployeeTarget}
+            existingSales={salesUsers}
+            accountMeta={accountMeta}
+            blockedMemberSaleIds={blockedMemberSaleIds}
+            roles={roleOptions}
+            rolesReady={!rolesLoading && roleOptions.length > 0}
+            defaultRoleId={getDefaultRoleId(apiRoles)}
+            loading={submitting}
+            submitError={addEmployeeError}
+            onSubmit={async (form) => {
+              const ok = await handleCreateUser({
+                ...form,
+                apiAccountId: addEmployeeTarget.apiAccountId,
+                accountName: addEmployeeTarget.accountName,
+                accountNumber: addEmployeeTarget.accountNumber,
+              });
+              if (!ok) return;
+            }}
+            onCancel={() => {
+              setAddEmployeeTarget(null);
+              setAddEmployeeError("");
+            }}
           />
         )}
       </AppModal>
